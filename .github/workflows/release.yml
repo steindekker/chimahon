@@ -73,6 +73,7 @@ jobs:
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
 
       - name: Write client_secrets.json
+        if: ${{ secrets.GOOGLE_CLIENT_SECRETS_JSON != '' }}
         uses: DamianReeves/write-file-action@6929a9a6d1807689191dcc8bbe62b54d70a32b42 # v1.3
         with:
           path: app/src/main/assets/client_secrets.json
@@ -94,6 +95,9 @@ jobs:
         run: bash scripts/fetch-native-dictionary-deps.sh
 
       - name: Build
+        env:
+          HOSHI_SETUP_URL: ${{ secrets.HOSHI_SETUP_URL }}
+          HOSHI_SETUP_TOKEN: ${{ secrets.HOSHI_SETUP_TOKEN }}
         run: ./gradlew assembleRelease -Penable-updater -PreleaseVersionName=${{ needs.get_tag.outputs.version_name }} -PreleaseVersionCode=${{ needs.get_tag.outputs.version_code }}
 
       - name: Sign APK
@@ -193,5 +197,5 @@ jobs:
             chimahon-armeabi-v7a-${{ needs.get_tag.outputs.tag }}.apk
             chimahon-x86-${{ needs.get_tag.outputs.tag }}.apk
             chimahon-x86_64-${{ needs.get_tag.outputs.tag }}.apk
-          draft: true
+          draft: false
           prerelease: false
