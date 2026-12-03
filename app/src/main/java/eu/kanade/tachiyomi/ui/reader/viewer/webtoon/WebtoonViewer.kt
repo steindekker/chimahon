@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.ui.reader.viewer.webtoon
 
 import android.graphics.PointF
+import android.graphics.RectF
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -26,10 +27,13 @@ import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonPageHolder
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
+import eu.kanade.tachiyomi.ui.reader.viewer.OcrPageRegion
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -95,12 +99,24 @@ class WebtoonViewer(
     /**
      * Distance to scroll when the user taps on one side of the recycler view.
      */
-    private val scrollDistance = activity.resources.displayMetrics.heightPixels * 3 / 4
+    private val scrollDistance: Int
+        get() = (
+            activity.resources.displayMetrics.heightPixels *
+                readerPreferences.webtoonScrollDistancePercent().get().coerceIn(
+                    ReaderPreferences.WEBTOON_SCROLL_DISTANCE_MIN,
+                    ReaderPreferences.WEBTOON_SCROLL_DISTANCE_MAX,
+                ) / 100
+            ).coerceAtLeast(1)
 
     /**
      * Layout manager of the recycler view.
      */
-    private val layoutManager = WebtoonLayoutManager(activity, scrollDistance)
+    private val layoutManager = WebtoonLayoutManager(
+        activity,
+        // Keep the original preload distance as a floor; the jump preference controls only the
+        // scroll amount, not how far ahead pages are retained.
+        max(activity.resources.displayMetrics.heightPixels * 3 / 4, scrollDistance),
+    )
 
     /**
      * Configuration used by this viewer, like allow taps, or crop image borders.
@@ -140,6 +156,14 @@ class WebtoonViewer(
         recycler.useConfirmedSingleTap = isContinuous
         recycler.layoutManager = layoutManager
         recycler.adapter = adapter
+        scope.launch {
+            activity.viewModel.webtoonOcrUpdates.collectLatest { (chapterId, index) ->
+                for (childIndex in 0 until recycler.childCount) {
+                    (recycler.getChildViewHolder(recycler.getChildAt(childIndex)) as? WebtoonPageHolder)
+                        ?.refreshOcr(chapterId, index)
+                }
+            }
+        }
         recycler.addOnScrollListener(
             object : RecyclerView.OnScrollListener() {
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
@@ -484,6 +508,36 @@ class WebtoonViewer(
         } else {
             recycler.scrollBy(0, scrollDistance)
         }
+    }
+
+    fun ocrRegions(region: RectF): List<OcrPageRegion> = (0 until recycler.childCount).flatMap { index ->
+        (recycler.getChildViewHolder(recycler.getChildAt(index)) as? WebtoonPageHolder)?.ocrRegions(region).orEmpty()
+    }
+
+    fun refreshOcr() {
+        setOcrEnabled(false)
+        setOcrEnabled(activity.viewModel.isOcrEnabled())
+    }
+
+    fun syncOcrSelection(origin: WebtoonPageHolder, sharedId: String?, charOffset: Int) {
+        for (index in 0 until recycler.childCount) {
+            val holder = recycler.getChildViewHolder(recycler.getChildAt(index)) as? WebtoonPageHolder
+            if (holder !== origin) holder?.syncOcrSelection(sharedId, charOffset)
+        }
+    }
+
+    fun refineActiveOcrBlock(charCount: Int): RectF? {
+        var rect: RectF? = null
+        for (index in 0 until recycler.childCount) {
+            val holder = recycler.getChildViewHolder(recycler.getChildAt(index)) as? WebtoonPageHolder
+            if (holder?.hasActiveOcrBlock == true) {
+                val matched = holder.refineActiveOcrBlock(charCount)
+                if (matched != null) {
+                    if (rect == null) rect = matched else rect.union(matched)
+                }
+            }
+        }
+        return rect
     }
 
     fun setOcrEnabled(enabled: Boolean) {

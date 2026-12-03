@@ -109,15 +109,19 @@ internal object HoshiCardRendering {
     }
 
     /**
-     * Hoshi Reader's `{furigana-plain}` (popup.js `constructFuriganaPlain`): like chimahon's, but a
-     * segment without furigana always ends in a space, also when the whole word is kana.
+     * Hoshi Reader's `{furigana-plain}` (popup.js `constructFuriganaPlain`): a segment without
+     * furigana always ends in a space, also when the whole word is kana or ends in okurigana.
      */
-    fun furiganaPlain(expression: String, reading: String): String =
-        if (reading.isEmpty() || reading == expression) {
-            "$expression "
-        } else {
-            AnkiCardCreator.buildFuriganaPlain(expression, reading)
+    fun furiganaPlain(expression: String, reading: String): String {
+        if (expression.isBlank()) return ""
+        if (reading.isEmpty() || reading == expression) return "$expression "
+        return buildString {
+            for ((text, furigana) in AnkiCardCreator.distributeFurigana(expression, reading)) {
+                if (furigana.isNotEmpty()) append(text).append('[').append(furigana).append(']')
+                else append(text).append(' ')
+            }
         }
+    }
 
     /** Hoshi Reader's `{sentence}`: the mined word in bold, or the plain sentence without one. */
     fun sentenceBold(cloze: Cloze?): String {

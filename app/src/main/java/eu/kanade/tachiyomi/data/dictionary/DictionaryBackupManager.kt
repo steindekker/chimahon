@@ -1,5 +1,7 @@
 package eu.kanade.tachiyomi.data.dictionary
 
+import chimahon.DictionaryRepository
+import chimahon.dictionary.DICTIONARY_TYPES_MARKER
 import chimahon.dictionary.readDictionaryIndex
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -8,6 +10,7 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
@@ -98,7 +101,14 @@ object DictionaryBackupManager {
             }
 
             val manifest = readManifest(tempZip)
-                ?: return ImportResult.Failure("No manifest.json found - not a dictionary backup")
+                ?: return if (isYomitanDictionaryZip(tempZip)) {
+                    ImportResult.Failure(
+                        "This is a standard Yomitan/Yomichan dictionary (index.json), not a backup. " +
+                            "Import dictionaries in Settings → Dictionary → Dictionaries.",
+                    )
+                } else {
+                    ImportResult.Failure("No manifest.json found - not a dictionary backup")
+                }
             if (manifest.format != FORMAT_VERSION) {
                 return ImportResult.Failure(
                     "Unsupported backup format (${manifest.format}). Expected $FORMAT_VERSION.",
@@ -109,7 +119,17 @@ object DictionaryBackupManager {
                 entry.name to decideAction(dictionariesDir, entry)
             }
 
-            return ImportResult.Success(extractZip(tempZip, dictionariesDir, decisions))
+            return ImportResult.Success(
+                extractZip(tempZip, dictionariesDir, decisions).also { report ->
+                    if (report.imported.isNotEmpty() || report.updated.isNotEmpty()) {
+                        // A folder restored from a backup made before dictionaries recorded the
+                        // types they serve carries no record, and the one-time pass has already run
+                        // on this install, so it is allowed to look at the restored folders again.
+                        File(dictionariesDir, DICTIONARY_TYPES_MARKER).delete()
+                        DictionaryRepository.ensureDictionaryTypes(dictionariesDir)
+                    }
+                },
+            )
         } catch (e: Exception) {
             return ImportResult.Failure(e.message ?: "Unknown error")
         } finally {
@@ -143,6 +163,19 @@ object DictionaryBackupManager {
     }
 
     // ---- Internals --------------------------------------------------------
+
+    private fun isYomitanDictionaryZip(zipFile: File): Boolean = try {
+        ZipFile(zipFile).use { zip ->
+            zip.entries().asSequence().any { entry ->
+                !entry.isDirectory && (
+                    entry.name == "index.json" ||
+                        (entry.name.endsWith("/index.json") && entry.name.count { it == '/' } == 1)
+                    )
+            }
+        }
+    } catch (_: Exception) {
+        false
+    }
 
     private fun scanDictionaryEntries(dictionariesDir: File): List<DictionaryEntry> {
         if (!dictionariesDir.isDirectory) return emptyList()

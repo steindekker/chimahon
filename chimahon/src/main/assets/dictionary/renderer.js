@@ -13,6 +13,7 @@
   let _lastSelection = '';
   let _pendingPopupSelection = '';
   let _selectedDictionaries = {}; // entryIndex -> dictName
+  let _dictionaryDisplayNames = {};
   let _wordAudioEnabled = true;
   let _autoplayGuard = false;
   let _listenersInstalled = false;
@@ -1284,6 +1285,27 @@
     return span;
   }
 
+  function compactTagsEnabled() {
+    return document.documentElement.dataset.compactTags === 'true';
+  }
+
+  function resolveDefinitionTags(gloss) {
+    return Array.isArray(gloss.definitionTagList)
+      ? gloss.definitionTagList
+      : (gloss.definitionTags ? gloss.definitionTags.split(/\s+/).filter(Boolean) : []);
+  }
+
+  /** Keep the first occurrence of each definition tag in a dictionary's tag stream. */
+  function compactTagList(tags, seen) {
+    const result = [];
+    for (const tag of tags) {
+      if (!tag || seen.has(tag)) continue;
+      seen.add(tag);
+      result.push(tag);
+    }
+    return result;
+  }
+
   function buildGlossaryNode(rawGlossary, dictName, mediaMap) {
     const parsed = parseMaybeJson(rawGlossary);
     if (parsed === null) {
@@ -1315,15 +1337,6 @@
     if (node && node.data && node.data.content === 'attribution') return '';
     if (node.type === 'structured-content') return getNodeText(node.content);
     return getNodeText(node.content);
-  }
-
-  function normalizeTableContent(content) {
-    const items = Array.isArray(content) ? content : [content];
-    const hasRows = items.some((item) => item && item.tag === 'tr');
-    if (!hasRows) return content;
-    const hasSections = items.some((item) => item && (item.tag === 'tbody' || item.tag === 'thead' || item.tag === 'tfoot'));
-    if (hasSections) return content;
-    return [{tag: 'tbody', content: items}];
   }
 
   function renderStructured(content, dictName, mediaMap) {
@@ -1486,10 +1499,9 @@
       });
     }
 
-    const contentToRender = tagNameLower === 'table' ? normalizeTableContent(node.content) : node.content;
-
     if (tagNameLower !== 'br') {
-      appendStructured(element, contentToRender, dictName, mediaMap, language);
+      // Preserve the source hierarchy. An invented tbody traps cells outside a table's CSS grid.
+      appendStructured(element, node.content, dictName, mediaMap, language);
     }
 
     if (tagNameLower === 'table') {
@@ -2062,6 +2074,10 @@
     return open;
   }
 
+  function dictionaryLabel(name) {
+    return Object.prototype.hasOwnProperty.call(_dictionaryDisplayNames, name) ? _dictionaryDisplayNames[name] : name;
+  }
+
   function appendDefinitionsSection(body, glossaries, mediaMap, group, collapseConfig) {
     if (!glossaries || glossaries.length === 0) return;
 
@@ -2073,7 +2089,8 @@
     });
     const openDictionaries = computeDictionaryCollapseStates(groups, collapseConfig);
 
-    for (const [dictName, dictGlossaries] of groups) {
+    for (const dictName of buildOrderedDictionaryNames(groups, collapseConfig.dictionaryOrder)) {
+      const dictGlossaries = groups.get(dictName);
       const dictSection = document.createElement('div');
       dictSection.className = 'dictionary-group';
       dictSection.dataset.dictionary = dictName;
@@ -2089,7 +2106,7 @@
 
       const label = document.createElement('span');
       label.className = 'dict-name-label';
-      label.textContent = dictName;
+      label.textContent = dictionaryLabel(dictName);
       dictHeader.appendChild(label);
 
       let _collapseTogglePending = false;
@@ -2134,6 +2151,9 @@
       ol.className = 'definition-list';
       ol.dataset.count = String(dictGlossaries.length);
 
+      const compactDefinitionTags = compactTagsEnabled();
+      const seenDefinitionTags = compactDefinitionTags ? new Set() : null;
+
       dictGlossaries.forEach((gloss) => {
         const li = document.createElement('li');
         li.className = 'definition-item';
@@ -2142,9 +2162,10 @@
         const content = document.createElement('div');
         content.className = 'definition-item-content';
         
-        const definitionTags = Array.isArray(gloss.definitionTagList)
-          ? gloss.definitionTagList
-          : (gloss.definitionTags ? gloss.definitionTags.split(/\s+/).filter(Boolean) : []);
+        let definitionTags = resolveDefinitionTags(gloss);
+        if (compactDefinitionTags) {
+          definitionTags = compactTagList(definitionTags, seenDefinitionTags);
+        }
         if (definitionTags.length > 0) {
           const tagList = document.createElement('div');
           tagList.className = 'definition-tag-list';
@@ -2271,7 +2292,7 @@
         continue;
       }
 
-      const chip = createTagWithBody(dictName, displayText, 'frequency');
+      const chip = createTagWithBody(dictionaryLabel(dictName), displayText, 'frequency');
       chip.classList.add('frequency-group-item');
       section.appendChild(chip);
     }
@@ -2588,7 +2609,7 @@
 
       const tag = document.createElement('div');
       tag.className = 'pitch-group-tag pronunciation-group-tag-list';
-      tag.textContent = dictName;
+      tag.textContent = (group.dictNames || [dictName]).map(dictionaryLabel).join(', ');
       groupContainer.appendChild(tag);
 
       const morae = getMorae(reading || '');
@@ -2753,10 +2774,30 @@
       return [renderEntry(result, mediaMap, showFrequencyHarmonic, showFrequencyAverage, existingExpressions, ankiEnabled, showPitchDiagram, showPitchNumber, showPitchText, false, ankiDupAction, collapseConfig)];
     }
 
+    const compactTags = compactTagsEnabled();
+    const seenTagsByDictionary = compactTags ? new Map() : null;
+
     return glossaries.map((gloss) => {
+      let displayGloss = gloss;
+      if (compactTags) {
+        const dictName = gloss.dictName || 'Unknown';
+        let seen = seenTagsByDictionary.get(dictName);
+        if (!seen) {
+          seen = new Set();
+          seenTagsByDictionary.set(dictName, seen);
+        }
+        const tags = resolveDefinitionTags(gloss);
+        const compacted = compactTagList(tags, seen);
+        if (compacted.length !== tags.length) {
+          displayGloss = Object.assign({}, gloss, {
+            definitionTagList: compacted,
+            definitionTags: compacted.join(' '),
+          });
+        }
+      }
       const splitResult = Object.assign({}, result, {
         term: Object.assign({}, result.term, {
-          glossaries: [gloss]
+          glossaries: [displayGloss]
         })
       });
       return renderEntry(splitResult, mediaMap, showFrequencyHarmonic, showFrequencyAverage, existingExpressions, ankiEnabled, showPitchDiagram, showPitchNumber, showPitchText, false, ankiDupAction, collapseConfig);
@@ -2814,12 +2855,14 @@
       _wordAudioEnabled = payload.wordAudioEnabled !== false;
       _autoplayGuard = false;
       _selectedDictionaries = {};
+      _dictionaryDisplayNames = payload.dictionaryDisplayNames || {};
       resetDictionaryMediaObserver();
       if (payload.ankiDupAction !== undefined) {
         _lastAnkiDupAction = payload.ankiDupAction;
       }
       root.dataset.compactGlossary = String(payload.compactGlossary === true);
       root.dataset.glossaryLayoutMode = payload.compactGlossary === true ? 'compact' : 'default';
+      root.dataset.compactTags = String(payload.compactTags === true);
 
       debugLog('render.start', {
         isDark: !!payload.isDark,
@@ -2919,7 +2962,7 @@
         const fragment = document.createDocumentFragment();
         for (const result of results) {
           if (result.kanji) {
-            fragment.appendChild(KanjiRenderer.renderEntry(result.kanji, result.matched));
+            fragment.appendChild(KanjiRenderer.renderEntry({ ...result.kanji, displayName: dictionaryLabel(result.kanji.dictName) }, result.matched));
             continue;
           }
           const diagram = payload.showPitchDiagram !== false;

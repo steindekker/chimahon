@@ -25,6 +25,7 @@ import android.util.AttributeSet
 import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.SurfaceHolder
+import chimahon.novel.data.FontManager
 import eu.kanade.tachiyomi.network.NetworkPreferences
 import eu.kanade.tachiyomi.ui.player.controls.components.panels.toColorHexString
 import eu.kanade.tachiyomi.ui.player.settings.AdvancedPlayerPreferences
@@ -34,6 +35,7 @@ import eu.kanade.tachiyomi.ui.player.settings.PlayerPreferences
 import eu.kanade.tachiyomi.ui.player.settings.SubtitleAssOverride
 import eu.kanade.tachiyomi.ui.player.settings.SubtitlePreferences
 import eu.kanade.tachiyomi.ui.player.utils.NativeSubtitleTextFilter
+import eu.kanade.tachiyomi.ui.player.utils.SubtitleBlurShader
 import `is`.xyz.mpv.BaseMPVView
 import `is`.xyz.mpv.KeyMapping
 import `is`.xyz.mpv.MPVLib
@@ -93,6 +95,7 @@ class AniyomiMPVView(context: Context, attributes: AttributeSet) : BaseMPVView(c
 
     fun destroyPlayer() {
         playbackLoadGate.close()
+        SubtitleBlurShader.resetSession()
         destroy()
     }
 
@@ -166,6 +169,9 @@ class AniyomiMPVView(context: Context, attributes: AttributeSet) : BaseMPVView(c
         MPVLib.setPropertyBoolean("pause", true)
         MPVLib.setOptionString("profile", "fast")
         MPVLib.setOptionString("hwdec", if (decoderPreferences.tryHWDecoding().get()) "auto" else "no")
+        // The app resolves streams itself; the bundled player has no yt-dlp, and the
+        // ytdl hook can abort on sources mpv does not recognize.
+        MPVLib.setOptionString("ytdl", "no")
         when (decoderPreferences.videoDebanding().get()) {
             Debanding.None -> {}
             Debanding.CPU -> MPVLib.setOptionString("vf", "gradfun=radius=12")
@@ -209,6 +215,7 @@ class AniyomiMPVView(context: Context, attributes: AttributeSet) : BaseMPVView(c
     }
 
     override fun postInitOptions() {
+        SubtitleBlurShader.applyFromPreferences(context, subtitlePreferences)
         advancedPreferences.playerStatisticsPage().get().let {
             if (it != 0) {
                 MPVLib.command(arrayOf("script-binding", "stats/display-stats-toggle"))
@@ -269,6 +276,7 @@ class AniyomiMPVView(context: Context, attributes: AttributeSet) : BaseMPVView(c
 
         "sid" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
         "secondary-sid" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
+        "secondary-sub-text" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
         "aid" to MPVLib.mpvFormat.MPV_FORMAT_STRING,
 
         "speed" to MPVLib.mpvFormat.MPV_FORMAT_DOUBLE,
@@ -308,6 +316,13 @@ class AniyomiMPVView(context: Context, attributes: AttributeSet) : BaseMPVView(c
     }
 
     private fun setupSubtitlesOptions() {
+        // Set font paths after MPV is created and before its subtitle renderer is initialized.
+        val fontsDir = FontManager.getFontsDir(context)
+        MPVLib.setOptionString("sub-fonts-dir", fontsDir.path)
+        MPVLib.setOptionString("osd-fonts-dir", fontsDir.path)
+        val showBlackBars = if (subtitlePreferences.subtitleBlackBars().get()) "yes" else "no"
+        MPVLib.setOptionString("sub-ass-force-margins", showBlackBars)
+        MPVLib.setOptionString("sub-use-margins", showBlackBars)
         MPVLib.setSubtitleTextFilter(NativeSubtitleTextFilter(subtitlePreferences))
         MPVLib.setOptionString("sub-delay", (subtitlePreferences.subtitlesDelay().get() / 1000.0).toString())
         MPVLib.setOptionString("sub-speed", subtitlePreferences.subtitlesSpeed().get().toString())

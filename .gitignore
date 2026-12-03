@@ -4,6 +4,7 @@
 .kotlin
 build
 .cxx
+.vscode
 
 # IDE files
 *.iml
@@ -38,3 +39,4 @@ AGENTS.md
 /AnkiconnectAndroid
 *.patch
 /docs
+/tools

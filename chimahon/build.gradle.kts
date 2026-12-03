@@ -25,12 +25,17 @@ require(hoshiSetupToken.all { it.isLetterOrDigit() || it == '-' || it == '_' }) 
 android {
     namespace = "mihon.chimahon"
     ndkVersion = "29.0.14206865"
+    buildFeatures { buildConfig = true }
 
     buildFeatures {
         buildConfig = true
     }
 
     defaultConfig {
+        externalNativeBuild {
+            cmake { targets += listOf("dictionary_core", "word_audio_jni") }
+        }
+        buildConfigField("boolean", "NATIVE_DICTIONARY_CORE", "true")
         consumerProguardFiles("consumer-rules.pro")
         buildConfigField("String", "HOSHI_SETUP_URL", "\"$hoshiSetupUrl\"")
         buildConfigField("String", "HOSHI_SETUP_TOKEN", "\"$hoshiSetupToken\"")
@@ -50,7 +55,17 @@ android {
         getByName("debug") {
             externalNativeBuild {
                 cmake {
-                    abiFilters("arm64-v8a")
+                    // Default is arm64-v8a. Local emulator runs can select another ABI with
+                    // -Pchimahon.debugAbi=x86_64 without changing release ABI filters.
+                    abiFilters(
+                        *(providers.gradleProperty("chimahon.debugAbi").orNull ?: "arm64-v8a")
+                            .split(",").map(String::trim).toTypedArray(),
+                    )
+                    val keepNativeDebugSymbols = providers.gradleProperty("chimahon.nativeDebugSymbols").orNull.toBoolean()
+                    if (!keepNativeDebugSymbols) {
+                        cFlags("-g0")
+                        cppFlags("-g0")
+                    }
                 }
             }
         }
@@ -60,6 +75,24 @@ android {
         unitTests {
             isReturnDefaultValues = true
         }
+    }
+
+    if (providers.gradleProperty("includeLocalDictionaryHarness").orNull == "true") {
+        sourceSets.getByName("test").java.srcDir("../tools/dictionary-harness/tests/renderer/java")
+    }
+}
+
+kotlin {
+    compilerOptions {
+        freeCompilerArgs.addAll(
+            "-opt-in=androidx.compose.foundation.ExperimentalFoundationApi",
+            "-opt-in=androidx.compose.foundation.layout.ExperimentalLayoutApi",
+            "-opt-in=androidx.compose.material3.ExperimentalMaterial3Api",
+            "-opt-in=androidx.compose.material3.ExperimentalMaterial3ExpressiveApi",
+            "-opt-in=androidx.compose.ui.ExperimentalComposeUiApi",
+            "-opt-in=coil3.annotation.ExperimentalCoilApi",
+            "-opt-in=kotlinx.coroutines.ExperimentalCoroutinesApi",
+        )
     }
 }
 
@@ -79,6 +112,7 @@ dependencies {
     implementation(compose.material.icons)
     implementation(compose.animation)
     implementation(compose.ui.util)
+    implementation(compose.ui.tooling.preview)
 
     // ChimaReader
     implementation(platform(libs.coil.bom))
@@ -87,7 +121,6 @@ dependencies {
     implementation(libs.compose.webview)
     implementation(libs.jsoup)
     implementation(libs.datastore.preferences)
-    implementation(libs.bundles.media3)
 
     // Zoomable image viewer for novel illustrations
     implementation(libs.subsamplingscaleimageview) {
@@ -107,4 +140,10 @@ dependencies {
     testImplementation(libs.bundles.test)
     testImplementation(kotlinx.coroutines.test)
     testRuntimeOnly(libs.junit.platform.launcher)
+}
+
+val cleanNative = providers.gradleProperty("chimahon.cleanNative").orNull.toBoolean() ||
+    providers.environmentVariable("CI").isPresent
+tasks.matching { it.name.startsWith("externalNativeBuildClean") }.configureEach {
+    enabled = cleanNative
 }

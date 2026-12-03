@@ -25,6 +25,7 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.svg.SvgDecoder
 import coil3.request.allowRgb565
 import coil3.request.crossfade
 import coil3.util.DebugLogger
@@ -36,6 +37,7 @@ import com.elvishew.xlog.printer.AndroidPrinter
 import com.elvishew.xlog.printer.Printer
 import com.elvishew.xlog.printer.file.backup.NeverBackupStrategy
 import com.elvishew.xlog.printer.file.naming.DateFileNameGenerator
+import chimahon.anki.AnkiAppSelection
 import dev.mihon.injekt.patchInjekt
 import eu.kanade.domain.AnimeDomainModule
 import eu.kanade.domain.DomainModule
@@ -68,6 +70,7 @@ import eu.kanade.tachiyomi.di.PreferenceModule
 import eu.kanade.tachiyomi.di.SYPreferenceModule
 import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.ui.base.delegate.SecureActivityDelegate
+import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.ScreenLookupServiceState
 import eu.kanade.tachiyomi.util.CrashLogUtil
 import eu.kanade.tachiyomi.util.system.DeviceUtil
@@ -85,6 +88,7 @@ import exh.log.xLogD
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.launch
 import logcat.AndroidLogcatLogger
 import logcat.LogPriority
 import logcat.LogcatLogger
@@ -150,6 +154,9 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         Injekt.importModule(SYPreferenceModule(this))
         Injekt.importModule(SYDomainModule())
         // SY <--
+
+        // Restore the Anki app the bridges talk to (AnkiDroid or a compatible fork).
+        AnkiAppSelection.packageName = Injekt.get<DictionaryPreferences>().ankiAppPackage().get()
 
         setupExhLogging() // EXH logging
         if (!LogcatLogger.isInstalled) {
@@ -229,7 +236,13 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         chimahon.novel.data.NovelMigration.migrateOldBooks(this)
         // Public local-novels root (manga <base>/local/ mirror); readers resolve it.
         BookStorage.localBooksRoot = LocalNovelFiles.publicRoot(this)
-        chimahon.DictionaryRepository.migrateFlatDictionaries(File(getExternalFilesDir(null), "dictionaries"))
+        val dictionariesDir = File(getExternalFilesDir(null), "dictionaries")
+        chimahon.DictionaryRepository.migrateFlatDictionaries(dictionariesDir)
+        // One-time, off the main thread: record the kinds of entries each dictionary serves and drop
+        // the duplicate folder copies older builds made. It writes a marker and never runs again.
+        scope.launch(Dispatchers.IO) {
+            chimahon.DictionaryRepository.ensureDictionaryTypes(dictionariesDir)
+        }
         // Chimahon <--
     }
 
@@ -258,6 +271,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
                 add(OkHttpNetworkFetcherFactory(callFactoryLazy::value))
                 // Decoder.Factory
                 add(TachiyomiImageDecoder.Factory())
+                add(SvgDecoder.Factory())
                 // Fetcher.Factory
                 add(BufferedSourceFetcher.Factory())
                 add(MangaCoverFetcher.MangaCoverFactory(callFactoryLazy))

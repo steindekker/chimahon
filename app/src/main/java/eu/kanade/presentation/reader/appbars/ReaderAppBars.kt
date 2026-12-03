@@ -100,6 +100,7 @@ fun ReaderAppBars(
     onClickChapterList: () -> Unit,
     onClickPageLayout: () -> Unit,
     onClickShiftPage: () -> Unit,
+    onCropReOcr: (() -> Unit)?,
     // SY <--
 
     // Chimahon -->
@@ -109,6 +110,8 @@ fun ReaderAppBars(
     mokuroAvailable: Boolean = false,
     onToggleOcr: (() -> Unit)? = null,
     onSelectOcrSource: (ReaderOcrSource) -> Unit = {},
+    onSearchOcr: (() -> Unit)? = null,
+    onExportMokuro: (() -> Unit)? = null,
     // Chimahon <--
 ) {
     val isRtl = viewer is R2LPagerViewer
@@ -148,6 +151,8 @@ fun ReaderAppBars(
                     mokuroAvailable = mokuroAvailable,
                     onToggleOcr = onToggleOcr,
                     onSelectOcrSource = onSelectOcrSource,
+                    onSearchOcr = onSearchOcr,
+                    onExportMokuro = onExportMokuro,
                     // Chimahon <--
                 )
                 // SY -->
@@ -294,6 +299,7 @@ fun ReaderAppBars(
                     onClickShare = onShare,
                     onClickPageLayout = onClickPageLayout,
                     onClickShiftPage = onClickShiftPage,
+                    onCropReOcr = onCropReOcr,
                     // SY <--
                 )
             }

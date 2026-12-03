@@ -70,6 +70,7 @@ fun MangaChapterListItem(
     onDownloadClick: ((ChapterDownloadAction) -> Unit)?,
     onChapterSwipe: (LibraryPreferences.ChapterSwipeAction) -> Unit,
     modifier: Modifier = Modifier,
+    supportsOcr: Boolean = true,
 ) {
     // KMK -->
     val swipeBackground = MaterialTheme.colorScheme.primaryContainer
@@ -105,6 +106,7 @@ fun MangaChapterListItem(
         backgroundUntilSwipeThreshold = MaterialTheme.colorScheme.surfaceContainerLowest,
     ) {
         Row(
+            verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .selectedBackground(selected)
                 .combinedClickable(
@@ -209,6 +211,7 @@ fun MangaChapterListItem(
                 onClick = { onDownloadClick?.invoke(it) },
                 isOcrReady = isOcrReady,
                 isOcrRunning = isOcrRunning,
+                supportsOcr = supportsOcr,
             )
 
             ChapterOcrIndicator(

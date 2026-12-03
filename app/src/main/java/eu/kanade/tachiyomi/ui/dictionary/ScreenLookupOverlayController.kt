@@ -9,12 +9,16 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.webkit.WebView
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -48,26 +52,24 @@ import chimahon.ocr.OcrLanguage
 import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
-import eu.kanade.tachiyomi.ui.reader.viewer.displayText
 import eu.kanade.tachiyomi.ui.reader.viewer.extractOcrLookupString
-import eu.kanade.tachiyomi.ui.reader.viewer.fullText
 import eu.kanade.tachiyomi.ui.reader.viewer.isLookupStartChar
+import eu.kanade.tachiyomi.ui.reader.viewer.orderedFullText
+import eu.kanade.tachiyomi.ui.reader.viewer.toOrderedOffset
 import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.util.view.setComposeContent
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tachiyomi.core.common.i18n.stringResource as contextStringResource
 import tachiyomi.i18n.MR
 import tachiyomi.presentation.core.i18n.stringResource
+import tachiyomi.presentation.core.util.collectAsState
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
-
-private const val TAP_HINT_DURATION_MS = 1_200L
 
 internal class ScreenLookupOverlayController(
     private val context: Context,
@@ -77,7 +79,6 @@ internal class ScreenLookupOverlayController(
     private var overlayView: ComposeView? = null
     private var lifecycleOwner: OverlayLifecycleOwner? = null
     private var screenshot: Bitmap? = null
-    private var cachedWebView: WebView? = null
     private var cachedProfile: chimahon.anki.AnkiProfile? = null
     private var overlayBackHandler: (() -> Boolean)? = null
     private var overlayBackCallback: Any? = null
@@ -94,9 +95,6 @@ internal class ScreenLookupOverlayController(
         val profile = cachedProfile
             ?: Injekt.get<DictionaryPreferences>().profileStore.getActiveProfile()
                 .also { cachedProfile = it }
-        val webView = cachedWebView
-            ?: prepareDictionaryWebViewShell(context, languageCode = profile.languageCode)
-                .also { cachedWebView = it }
         lookupWarmupJob?.cancel()
         lookupWarmupJob = lookupWarmupScope.launch {
             Injekt.get<DictionaryRepository>().warmUp(getDictionaryPaths(context, profile), profile.id)
@@ -128,7 +126,6 @@ internal class ScreenLookupOverlayController(
             setComposeContent {
                 ScreenLookupOverlay(
                     screenshot = nextScreenshot,
-                    webView = webView,
                     activeProfile = profile,
                     onClose = { dismiss() },
                     onBack = { overlayBackHandler = it },
@@ -180,8 +177,6 @@ internal class ScreenLookupOverlayController(
         dismiss(recycleScreenshot = true, notify = false)
         lookupWarmupJob?.cancel()
         lookupWarmupJob = null
-        cachedWebView?.runCatching { destroy() }
-        cachedWebView = null
         cachedProfile = null
     }
 
@@ -247,7 +242,6 @@ private class OverlayLifecycleOwner :
 @Composable
 internal fun ScreenLookupOverlay(
     screenshot: Bitmap,
-    webView: WebView,
     activeProfile: chimahon.anki.AnkiProfile,
     onClose: () -> Unit,
     onBack: ((() -> Boolean) -> Unit)? = null,
@@ -260,6 +254,8 @@ internal fun ScreenLookupOverlay(
     val localDensity = LocalDensity.current
     val repository = remember { Injekt.get<DictionaryRepository>() }
     val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
+    val overlayPreference = remember { dictionaryPreferences.showScreenLookupOverlay() }
+    val showOverlay by overlayPreference.collectAsState()
     val boxScaleX = dictionaryPreferences.ocrBoxScaleX().get()
     val boxScaleY = dictionaryPreferences.ocrBoxScaleY().get()
 
@@ -269,7 +265,7 @@ internal fun ScreenLookupOverlay(
     var isLoading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var selection by remember { mutableStateOf<OcrSelection?>(null) }
-    var showTapHint by remember { mutableStateOf(false) }
+
     var lookupNonce by remember { mutableIntStateOf(0) }
 
     SideEffect {
@@ -287,7 +283,6 @@ internal fun ScreenLookupOverlay(
         isLoading = true
         error = null
         blocks = emptyList()
-        showTapHint = false
         val language = OcrLanguage.entries.find {
             it.bcp47.equals(activeProfile.languageCode, ignoreCase = true)
         } ?: OcrLanguage.JAPANESE
@@ -301,18 +296,11 @@ internal fun ScreenLookupOverlay(
             blocks = it
             if (it.isEmpty()) {
                 error = context.contextStringResource(MR.strings.screen_lookup_no_text)
-            } else {
-                showTapHint = true
             }
         }.onFailure {
             error = it.message ?: context.contextStringResource(MR.strings.screen_lookup_capture_failed)
         }
         isLoading = false
-
-        if (showTapHint) {
-            delay(TAP_HINT_DURATION_MS)
-            showTapHint = false
-        }
     }
 
     BoxWithConstraints(
@@ -324,6 +312,7 @@ internal fun ScreenLookupOverlay(
 
         OcrBlockCanvas(
             blocks = blocks,
+            showBoxes = showOverlay,
             boxScaleX = boxScaleX,
             boxScaleY = boxScaleY,
             activeBlock = selection?.block,
@@ -331,42 +320,43 @@ internal fun ScreenLookupOverlay(
             activeMatchOffset = matchOffset,
             selection = selection,
             onBlockTapped = { tapped, tapX, tapY ->
-                val charOffset = tapped.screenLookupCharOffset(tapX, tapY)
-                val text = tapped.fullText
+                val lineHit = tapped.screenLookupLineHit(tapX, tapY, widthPx, heightPx)
+                val charOffset = tapped.toOrderedOffset(tapped.screenLookupCharOffset(tapX, tapY, widthPx, heightPx))
+                val text = tapped.orderedFullText
                 if (selection?.block == tapped && selection?.sentenceOffset == charOffset) {
                     selection = null
-                    showTapHint = false
                     matchedCharCount = 0
                     matchOffset = 0
                 } else if (charOffset in text.indices && isLookupStartChar(text[charOffset])) {
                     val lookupString = extractOcrLookupString(text, charOffset)
                     if (lookupString.isNotBlank()) {
+                        val anchorGeo = lineHit?.let { tapped.lineGeometries?.getOrNull(it.value) }
+                        val anchorMinX = anchorGeo?.xmin ?: tapped.xmin
+                        val anchorMinY = anchorGeo?.ymin ?: tapped.ymin
+                        val anchorMaxX = anchorGeo?.xmax ?: tapped.xmax
+                        val anchorMaxY = anchorGeo?.ymax ?: tapped.ymax
                         lookupNonce++
-                        showTapHint = false
                         matchedCharCount = 0
                         matchOffset = 0
                         selection = OcrSelection(
                             block = tapped,
                             lookupString = lookupString,
-                            sentence = tapped.displayText,
+                            sentence = text,
                             sentenceOffset = charOffset,
-                            anchorX = tapped.xmin * widthPx,
-                            anchorY = tapped.ymin * heightPx,
-                            anchorWidth = (tapped.xmax - tapped.xmin) * widthPx,
-                            anchorHeight = (tapped.ymax - tapped.ymin) * heightPx,
+                            anchorX = anchorMinX * widthPx,
+                            anchorY = anchorMinY * heightPx,
+                            anchorWidth = (anchorMaxX - anchorMinX) * widthPx,
+                            anchorHeight = (anchorMaxY - anchorMinY) * heightPx,
                         )
                     } else {
                         selection = null
-                        showTapHint = false
                     }
                 } else {
                     selection = null
-                    showTapHint = false
                 }
             },
             onEmptyTap = {
                 selection = null
-                showTapHint = false
             },
         )
 
@@ -377,13 +367,15 @@ internal fun ScreenLookupOverlay(
             modifier = Modifier.align(Alignment.Center),
         )
 
-        OcrTapHint(
-            visible = showTapHint && blocks.isNotEmpty() && selection == null,
-            hintText = stringResource(MR.strings.screen_lookup_tap_text),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 84.dp),
-        )
+        FilledTonalIconButton(
+            onClick = { overlayPreference.set(!showOverlay) },
+            modifier = Modifier.align(Alignment.TopEnd).padding(top = 16.dp, end = 16.dp),
+        ) {
+            Icon(
+                imageVector = if (showOverlay) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                contentDescription = if (showOverlay) "Hide OCR overlay" else "Show OCR overlay",
+            )
+        }
 
         val selected = selection
         val cropMode = activeProfile.ankiCropMode
@@ -415,7 +407,7 @@ internal fun ScreenLookupOverlay(
                     fullText = selected.sentence,
                     charOffset = selected.sentenceOffset,
                     onDismiss = { selection = null },
-                    webView = webView,
+                    webView = rememberDictionaryPopupWebView(activeProfile.languageCode),
                     repository = repository,
                     anchorX = selected.anchorX,
                     anchorY = selected.anchorY,

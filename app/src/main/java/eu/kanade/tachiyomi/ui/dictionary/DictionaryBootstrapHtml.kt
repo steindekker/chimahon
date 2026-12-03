@@ -28,6 +28,7 @@ internal fun getDictionaryBootstrapHtml(
     scrollBehavior: String = "smooth",
     languageCode: String = "",
     compactGlossary: Boolean = false,
+    compactTags: Boolean = false,
 ): String {
     val css = dictionaryBaseCss.getOrPut(Unit) {
         readTextAsset(context.applicationContext, "dictionary/base.css")
@@ -63,12 +64,14 @@ internal fun getDictionaryBootstrapHtml(
           }
         """.trimIndent()
     } else if (fontFamily.isNotBlank()) {
-        var ff = fontFamily
-        if (ff == "System Serif") ff = "serif"
-        else if (ff == "System Sans-Serif") ff = "sans-serif"
+        val cssFamily = when (fontFamily) {
+            "System Serif" -> "serif"
+            "System Sans-Serif" -> "sans-serif"
+            else -> "'$fontFamily'"
+        }
         """
           :root, body, #entries {
-            font-family: '$ff' !important;
+            font-family: $cssFamily !important;
           }
         """.trimIndent()
     } else ""
@@ -107,10 +110,11 @@ internal fun getDictionaryBootstrapHtml(
     val langAttr = if (languageCode.isNotEmpty()) """lang="$languageCode" """ else ""
     val compactGlossaryAttr = if (compactGlossary) "true" else "false"
     val glossaryLayoutModeAttr = if (compactGlossary) "compact" else "default"
+    val compactTagsAttr = if (compactTags) "true" else "false"
 
     return """
         <!doctype html>
-        <html $langAttr data-theme="$themeAttr" data-chima-eink-mode="$eInkAttr" data-chima-paginated-scrolling="$paginatedScrollingAttr" data-chima-paginated-step="$paginatedStepAttr" data-chima-scroll-behavior="$scrollBehaviorAttr" data-compact-glossary="$compactGlossaryAttr" data-glossary-layout-mode="$glossaryLayoutModeAttr">
+        <html $langAttr data-theme="$themeAttr" data-chima-eink-mode="$eInkAttr" data-chima-paginated-scrolling="$paginatedScrollingAttr" data-chima-paginated-step="$paginatedStepAttr" data-chima-scroll-behavior="$scrollBehaviorAttr" data-compact-glossary="$compactGlossaryAttr" data-glossary-layout-mode="$glossaryLayoutModeAttr" data-compact-tags="$compactTagsAttr">
         <head>
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
@@ -162,16 +166,33 @@ private val dictionaryBaseCss = java.util.concurrent.ConcurrentHashMap<Unit, Str
 private val dictionaryRendererJs = java.util.concurrent.ConcurrentHashMap<Unit, String>()
 private val dictionaryKanjiRendererJs = java.util.concurrent.ConcurrentHashMap<Unit, String>()
 
+private class DictionaryColorSchemeSnapshot(
+    val isDark: Boolean,
+    val isAmoled: Boolean,
+    val seedColor: Int,
+    val scheme: ColorScheme,
+) {
+    fun matches(dark: Boolean, amoled: Boolean, seed: Int) =
+        isDark == dark && isAmoled == amoled && seedColor == seed
+}
+
+private val dictionaryColorSchemeLock = Any()
+@Volatile private var dictionaryColorSchemeSnapshot: DictionaryColorSchemeSnapshot? = null
+
 fun getDictionaryColorScheme(
     isDark: Boolean,
     isAmoled: Boolean,
     seedColor: Int,
 ): ColorScheme {
-    val baseScheme = CustomColorScheme(
-        seed = Color(seedColor),
-        style = PaletteStyle.TonalSpot,
-    )
-    return baseScheme.getColorScheme(isDark, isAmoled, false)
+    dictionaryColorSchemeSnapshot?.let { if (it.matches(isDark, isAmoled, seedColor)) return it.scheme }
+    return synchronized(dictionaryColorSchemeLock) {
+        dictionaryColorSchemeSnapshot?.takeIf { it.matches(isDark, isAmoled, seedColor) }?.scheme ?: run {
+            val scheme = CustomColorScheme(Color(seedColor), PaletteStyle.TonalSpot)
+                .getColorScheme(isDark, isAmoled, false)
+            dictionaryColorSchemeSnapshot = DictionaryColorSchemeSnapshot(isDark, isAmoled, seedColor, scheme)
+            scheme
+        }
+    }
 }
 
 fun getAppThemeColorScheme(context: Context, isDark: Boolean, isAmoled: Boolean): ColorScheme {
