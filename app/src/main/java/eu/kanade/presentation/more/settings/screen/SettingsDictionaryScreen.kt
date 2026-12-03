@@ -69,6 +69,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -1928,7 +1929,7 @@ object SettingsDictionaryScreen : SearchableSettings {
                         Log.w("AnkiSettings", "Failed to ensure the Hoshi note type", e)
                     }
                     val ensuredModel = if (selectedModel.isBlank()) {
-                        LapisPreset.MODEL_NAME
+                        HoshiPreset.MODEL_NAME
                     } else {
                         selectedModel
                     }
@@ -2657,6 +2658,12 @@ object SettingsDictionaryScreen : SearchableSettings {
         val localPath by prefs.wordAudioLocalPath().collectAsState()
         val localUri by prefs.wordAudioLocalUri().collectAsState()
         val rawSources by prefs.wordAudioSources().collectAsState()
+        val sharedAudioAvailable by produceState(initialValue = false) {
+            value = withContext(Dispatchers.IO) {
+                Injekt.get<chimahon.audio.WordAudioService>().hasSharedHoshiAudio()
+            }
+        }
+        val effectiveLocalEnabled = if (prefs.wordAudioLocalEnabled().isSet()) localEnabled else sharedAudioAvailable
 
         val sources = remember(rawSources) {
             try {
@@ -2691,20 +2698,23 @@ object SettingsDictionaryScreen : SearchableSettings {
                         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("Local Audio (android.db)", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                                Switch(checked = localEnabled, onCheckedChange = { prefs.wordAudioLocalEnabled().set(it) })
+                                Switch(checked = effectiveLocalEnabled, onCheckedChange = { prefs.wordAudioLocalEnabled().set(it) })
                             }
-                            if (localEnabled) {
+                            if (effectiveLocalEnabled) {
+                                val usingSharedAudio = localUri.isBlank() && localPath.isBlank() && sharedAudioAvailable
                                 val displayStr = if (localUri.isNotBlank()) {
                                     "URI: ${localUri.take(60)}${if (localUri.length > 60) "..." else ""}"
                                 } else if (localPath.isNotBlank()) {
                                     "Path: $localPath"
+                                } else if (usingSharedAudio) {
+                                    "Shared from Hoshi Reader (no copy)"
                                 } else {
                                     "No database selected"
                                 }
                                 Text(
                                     text = displayStr,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = if (localUri.isNotBlank() || localPath.isNotBlank())
+                                    color = if (localUri.isNotBlank() || localPath.isNotBlank() || usingSharedAudio)
                                         MaterialTheme.colorScheme.onSurface
                                     else
                                         MaterialTheme.colorScheme.error,

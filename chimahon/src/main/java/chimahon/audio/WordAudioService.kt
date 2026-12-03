@@ -3,7 +3,9 @@ package chimahon.audio
 import android.content.Context
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import chimahon.hoshi.HoshiSharedDataClient
 import eu.kanade.tachiyomi.network.NetworkHelper
+import hoshi.card.shared.HoshiSharedData
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -20,6 +22,7 @@ class WordAudioService(
     private val context: Context,
     private val preferences: WordAudioPreferences = Injekt.get(),
     private val network: NetworkHelper = Injekt.get(),
+    private val sharedClient: HoshiSharedDataClient = HoshiSharedDataClient(context),
 ) {
     private val localDatabase = WordAudioDatabase(context)
     private val json: Json = Json {
@@ -91,6 +94,15 @@ class WordAudioService(
         ParcelFileDescriptor.open(tempAudioFile, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
+    /** Whether Hoshi Reader currently exposes an accessible offline word-audio database. */
+    fun hasSharedHoshiAudio(): Boolean = sharedClient.audioUri() != null
+
+    private fun isLocalAudioEffectivelyEnabled(): Boolean {
+        val pref = preferences.wordAudioLocalEnabled()
+        if (pref.isSet()) return pref.get()
+        return hasSharedHoshiAudio()
+    }
+
     private fun getEnabledSources(): List<WordAudioSource> {
         val raw = preferences.wordAudioSources().get()
         if (raw != cachedSourcesRaw || cachedSources == null) {
@@ -103,7 +115,7 @@ class WordAudioService(
         }
         val sources = cachedSources!!
 
-        val localEnabled = preferences.wordAudioLocalEnabled().get()
+        val localEnabled = isLocalAudioEffectivelyEnabled()
         val finalSources = sources.toMutableList()
 
         if (localEnabled && finalSources.none { it.type == WordAudioSource.SourceType.LOCAL }) {
@@ -139,8 +151,17 @@ class WordAudioService(
 
         // Legacy path: file path
         val path = preferences.wordAudioLocalPath().get()
-        if (path.isBlank()) return emptyList()
-        localDatabase.updatePath(path)
+        if (path.isNotBlank()) {
+            localDatabase.updatePath(path)
+            return localDatabase.findEntries(term, reading)
+        }
+
+        // Zero-copy shared path: Hoshi Reader's signature-protected ContentProvider
+        val sharedAudio = sharedClient.queryStatus()?.asset(HoshiSharedData.AssetAudio) ?: return emptyList()
+        val sharedUri = android.net.Uri.parse(sharedAudio.uriString)
+        if (!localDatabase.openReadOnlyUriNoCopy(sharedUri, versionKey = sharedAudio.version)) {
+            return emptyList()
+        }
         return localDatabase.findEntries(term, reading)
     }
 

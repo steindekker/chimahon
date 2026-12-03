@@ -18,7 +18,7 @@ import tachiyomi.core.common.preference.getEnum
 class SubtitlePreferences(
     private val preferenceStore: PreferenceStore,
 ) {
-    fun preferredSubLanguages() = preferenceStore.getString("pref_subtitle_lang", "")
+    fun preferredSubLanguages() = preferenceStore.getString("pref_subtitle_lang", DEFAULT_SUBTITLE_LANG)
     fun subtitleWhitelist() = preferenceStore.getString("pref_subtitle_whitelist", "")
     fun subtitleBlacklist() = preferenceStore.getString("pref_subtitle_blacklist", "")
     fun subtitleBlackBars() = preferenceStore.getBoolean("pref_subtitle_black_bars", true)
@@ -60,7 +60,7 @@ class SubtitlePreferences(
 
     fun screenshotSubtitles() = preferenceStore.getBoolean("pref_screenshot_subtitles", false)
 
-    fun subtitleFont() = preferenceStore.getString("pref_subtitle_font", "Sans Serif")
+    fun subtitleFont() = preferenceStore.getString("pref_subtitle_font", DEFAULT_SUBTITLE_FONT)
     fun subtitleSystemFonts(): Preference<Boolean> =
         preferenceStore.getBoolean("pref_subtitle_system_fonts", false)
     fun subtitleFontSize() = preferenceStore.getInt("pref_subtitles_font_size", 55)
@@ -135,6 +135,9 @@ class SubtitlePreferences(
         ?: subtitlesSecondaryDelayForAnime(animeId)
 
     companion object {
+        const val DEFAULT_SUBTITLE_LANG = "ja"
+        const val DEFAULT_SUBTITLE_FONT = chimahon.novel.data.FontManager.DEFAULT_JP_SUBTITLE_FONT_FAMILY
+
         const val AUDIO_PADDING_MAX_MILLIS = 2_000
 
         const val POSITION_MIN = 0

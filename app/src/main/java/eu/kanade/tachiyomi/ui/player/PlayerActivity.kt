@@ -850,6 +850,14 @@ class PlayerActivity : BaseActivity() {
             "<prefer>",
             "<family>Roboto</family>",
             "<family>Noto Sans</family>", // other languages
+            "<family>${chimahon.novel.data.FontManager.DEFAULT_JP_SUBTITLE_FONT_FAMILY}</family>", // Japanese CJK glyphs
+            "</prefer>",
+            "</alias>",
+            "<alias><family>sans-serif</family>",
+            "<prefer>",
+            "<family>Roboto</family>",
+            "<family>Noto Sans</family>",
+            "<family>${chimahon.novel.data.FontManager.DEFAULT_JP_SUBTITLE_FONT_FAMILY}</family>",
             "</prefer>",
             "</alias>",
             "<alias><family>monospace</family>",

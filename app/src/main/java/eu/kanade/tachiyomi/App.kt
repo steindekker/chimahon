@@ -243,6 +243,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
         scope.launch(Dispatchers.IO) {
             chimahon.DictionaryRepository.ensureDictionaryTypes(dictionariesDir)
         }
+        eu.kanade.tachiyomi.hoshi.HoshiOmakaseSetup.runOnAppCreate(this, scope)
         // Chimahon <--
     }
 
@@ -318,6 +319,7 @@ class App : Application(), DefaultLifecycleObserver, SingletonImageLoader.Factor
     override fun onStart(owner: LifecycleOwner) {
         SecureActivityDelegate.onApplicationStart()
         ModelUpdateJob.checkOnAppOpen(this)
+        eu.kanade.tachiyomi.hoshi.HoshiOmakaseSetup.runOnAppForeground(this, ProcessLifecycleOwner.get().lifecycleScope)
 
         if (!ScreenLookupServiceState.isEntryInProgress) {
             val isFirstStart = !everStarted

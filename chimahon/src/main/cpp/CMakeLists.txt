@@ -59,9 +59,10 @@ target_compile_options(sqlite_amalgamation PRIVATE
     -fdata-sections
 )
 
-# ─── Word Audio JNI shim ─────────────────────────────────────────────────
+# ─── Word Audio + Read-Only FD SQLite JNI shim ───────────────────────────
 add_library(word_audio_jni SHARED
     word_audio_jni.cpp
+    fd_sqlite_jni.cpp
 )
 find_library(log-lib log)
 target_link_libraries(word_audio_jni PRIVATE

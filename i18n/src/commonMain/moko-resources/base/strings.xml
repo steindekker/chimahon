@@ -1894,9 +1894,12 @@
     <string name="pref_hoshi_card_data_update">Update Hoshi card data</string>
     <string name="pref_hoshi_card_data_unavailable">Not available in this build: it has no setup server configured.</string>
     <string name="pref_hoshi_card_data_pack_installed">Enrichment pack: %1$s entries, built %2$s</string>
+    <string name="pref_hoshi_card_data_pack_shared">Enrichment pack: shared from Hoshi Reader (%1$s entries, built %2$s)</string>
     <string name="pref_hoshi_card_data_pack_missing">Enrichment pack: not installed</string>
     <string name="pref_hoshi_card_data_sentence_installed">Sentence pitch model: installed</string>
+    <string name="pref_hoshi_card_data_sentence_shared">Sentence pitch model: shared from Hoshi Reader</string>
     <string name="pref_hoshi_card_data_sentence_missing">Sentence pitch model: not installed</string>
+    <string name="pref_hoshi_card_data_shared_title">Shared from Hoshi Reader</string>
     <string name="pref_hoshi_card_data_reading_catalog">Reading the catalog…</string>
     <string name="pref_hoshi_card_data_downloading_sentence">Downloading the sentence pitch model… %1$d%%</string>
     <string name="pref_hoshi_card_data_downloading_pack">Downloading the enrichment pack… %1$d%%</string>

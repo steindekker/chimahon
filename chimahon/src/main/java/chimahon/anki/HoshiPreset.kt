@@ -2,7 +2,8 @@ package chimahon.anki
 
 import hoshi.card.HoshiCardFields
 import hoshi.card.notetype.HoshiNoteType
-import org.json.JSONObject
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The Hoshi note type from hoshi-card, the same one Hoshi Reader mines into. Its card design and
@@ -57,7 +58,7 @@ object HoshiPreset {
     }
 
     val defaultFieldMapJson: String
-        get() = JSONObject(defaultFieldMap).toString()
+        get() = JsonObject(defaultFieldMap.mapValues { JsonPrimitive(it.value) }).toString()
 
     /** The hoshi-card markers, in field-picker order. */
     val markers: List<String> = HoshiCardFields.All

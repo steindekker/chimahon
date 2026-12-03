@@ -60,9 +60,17 @@
     <uses-permission android:name="com.ichi2.anki.permission.READ_WRITE_DATABASE" />
     <uses-permission android:name="io.github.pedrubik2000.kuma3.permission.READ_WRITE_DATABASE" />
 
+    <!-- Hoshi Reader signature-protected read-only shared data provider (release & debug) -->
+    <uses-permission android:name="nl.steindekker.hoshi.permission.READ_SHARED_DATA" />
+    <uses-permission android:name="nl.steindekker.hoshi.debug.permission.READ_SHARED_DATA" />
+
     <queries>
         <package android:name="com.ichi2.anki" />
         <package android:name="io.github.pedrubik2000.kuma3" />
+        <package android:name="nl.steindekker.hoshi" />
+        <provider android:authorities="nl.steindekker.hoshi.shared" />
+        <package android:name="nl.steindekker.hoshi.debug" />
+        <provider android:authorities="nl.steindekker.hoshi.debug.shared" />
     </queries>
 
     <application

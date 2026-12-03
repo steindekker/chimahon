@@ -316,10 +316,10 @@ object AnkiCardCreator {
         }
         return try {
             val effectiveDeck = deck.ifBlank { bridge.ensureDefaultDeckName() }
-            val effectiveModel = if (model.isBlank()) {
-                bridge.ensureLapisModelName()
-            } else {
-                model
+            val effectiveModel = when {
+                model.isBlank() -> bridge.ensureHoshiModelName()
+                HoshiPreset.isHoshiModel(model) -> bridge.ensureHoshiModelName().ifBlank { model }
+                else -> model
             }
             val hoshiModel = HoshiPreset.isHoshiModel(effectiveModel)
             val effectiveFieldMapJson = if (

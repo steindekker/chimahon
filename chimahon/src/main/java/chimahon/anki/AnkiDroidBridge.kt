@@ -24,6 +24,7 @@ interface AnkiCardBridge {
     fun hasPermission(): Boolean
     suspend fun ensureDefaultDeckName(): String
     suspend fun ensureLapisModelName(): String
+    suspend fun ensureHoshiModelName(): String = HoshiPreset.MODEL_NAME
     suspend fun getDeckId(deckName: String): Long
     suspend fun findNotes(expression: String, modelName: String? = null, deckId: Long? = null): List<Long>
     suspend fun addNote(deckName: String, modelName: String, fields: Map<String, String>, tags: List<String>): Long
@@ -199,7 +200,7 @@ class AnkiDroidBridge(
     }
 
     /** Creates the Hoshi note type (hoshi-card's design) when the collection has none. */
-    suspend fun ensureHoshiModelName(): String = withContext(Dispatchers.IO) {
+    override suspend fun ensureHoshiModelName(): String = withContext(Dispatchers.IO) {
         if (!hasPermission()) return@withContext ""
         if (readModelInfos().none { it.name == HoshiPreset.MODEL_NAME }) {
             val spec = HoshiNoteType.spec(context)

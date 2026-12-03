@@ -40,6 +40,22 @@ class SubtitlePreferencesTest {
         )
     }
 
+    @Test
+    fun defaultsPreferredSubtitleLanguageToJapaneseAndJapaneseFont() {
+        val preferenceStore = mockk<PreferenceStore>()
+        val langPref = mockk<Preference<String>>()
+        val fontPref = mockk<Preference<String>>()
+        every { preferenceStore.getString("pref_subtitle_lang", "ja") } returns langPref
+        every { preferenceStore.getString("pref_subtitle_font", "Noto Sans CJK JP") } returns fontPref
+
+        val prefs = SubtitlePreferences(preferenceStore)
+
+        assertSame(langPref, prefs.preferredSubLanguages())
+        assertSame(fontPref, prefs.subtitleFont())
+        verify { preferenceStore.getString("pref_subtitle_lang", "ja") }
+        verify { preferenceStore.getString("pref_subtitle_font", "Noto Sans CJK JP") }
+    }
+
     private companion object {
         const val JIMAKU_API_KEY = "pref_jimaku_api_key"
         val PRIVATE_JIMAKU_API_KEY = Preference.privateKey(JIMAKU_API_KEY)

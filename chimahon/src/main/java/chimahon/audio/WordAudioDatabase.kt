@@ -79,6 +79,52 @@ class WordAudioDatabase(private val context: Context) {
         return false
     }
 
+    /**
+     * Opens a read-only content URI (such as Hoshi Reader's shared ContentProvider) directly via
+     * [ParcelFileDescriptor] without ever copying the multi-GB database into private storage.
+     */
+    fun openReadOnlyUriNoCopy(uri: Uri, versionKey: String? = null): Boolean {
+        return chimahon.diagnostics.LookupProfiler.operation("storage.audio.database.open_shared") {
+            val key = if (versionKey.isNullOrBlank()) uri.toString() else "$uri#$versionKey"
+            if (key == currentUri && handle != 0L && testConnection()) return true
+            close()
+            lastError = null
+            fallbackUsed = false
+
+            try {
+                val pfd = context.contentResolver.openFileDescriptor(uri, "r") ?: run {
+                    lastError = "Shared audio database unavailable"
+                    return false
+                }
+                val size = pfd.statSize
+                if (size <= 0L) {
+                    pfd.close()
+                    lastError = "Shared audio database is empty"
+                    return false
+                }
+                val fd = pfd.detachFd()
+                val h = nativeOpen(fd, size)
+                if (h != 0L) {
+                    if (nativeTestConnection(h)) {
+                        handle = h
+                        currentUri = key
+                        Log.i(TAG, "Opened shared audio database in place (zero-copy): $uri")
+                        return true
+                    }
+                    nativeClose(h)
+                }
+                lastError = "Shared audio database failed validation"
+            } catch (e: SecurityException) {
+                lastError = "Permission denied for shared audio database"
+                Log.d(TAG, "Shared audio database permission denied: $uri")
+            } catch (e: Exception) {
+                lastError = "Could not open shared audio database: ${e.message}"
+                Log.w(TAG, "Failed to open shared audio database: $uri", e)
+            }
+            false
+        }
+    }
+
     /** Opens any SAF Uri using a direct file descriptor, then a streamed private-file fallback. */
     fun updateUri(uri: Uri): Boolean {
         return chimahon.diagnostics.LookupProfiler.operation("storage.audio.database.open") {

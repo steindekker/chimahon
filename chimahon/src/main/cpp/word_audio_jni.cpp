@@ -1,6 +1,8 @@
 // word_audio_jni.cpp — mmap + sqlite3_deserialize bridge for SAF-backed
 // read-only SQLite access. Bypasses FUSE Scoped Storage path restrictions.
 
+#include "fd_sqlite_vfs.h"
+
 #include <jni.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -15,6 +17,7 @@ struct SafDb {
     void*     map;
     size_t    size;
     int       fd;
+    chimahon::fd_sqlite::FdSource* vfsSource;
 };
 
 static SafDb* as_handle(jlong h) { return reinterpret_cast<SafDb*>(static_cast<uintptr_t>(h)); }
@@ -35,8 +38,17 @@ Java_chimahon_audio_WordAudioDatabase_nativeOpen(JNIEnv* env, jobject /*thiz*/, 
 
     void* map = mmap(nullptr, static_cast<size_t>(size), PROT_READ, MAP_SHARED, fd, 0);
     if (map == MAP_FAILED) {
-        close(fd);
-        return 0;
+        // Large multi-GB DB or 32-bit VA exhaustion: fall back to zero-copy pread() VFS.
+        auto* source = new chimahon::fd_sqlite::FdSource{ fd, static_cast<sqlite3_int64>(size) };
+        sqlite3* db = nullptr;
+        if (chimahon::fd_sqlite::openReadOnly(source, &db) != SQLITE_OK || !db) {
+            if (db) sqlite3_close(db);
+            close(fd);
+            delete source;
+            return 0;
+        }
+        auto* s = new SafDb{ db, nullptr, static_cast<size_t>(size), fd, source };
+        return static_cast<jlong>(reinterpret_cast<uintptr_t>(s));
     }
 
     sqlite3* db = nullptr;
@@ -70,7 +82,7 @@ Java_chimahon_audio_WordAudioDatabase_nativeOpen(JNIEnv* env, jobject /*thiz*/, 
     sqlite3_exec(db, "PRAGMA mmap_size=30000000000;", nullptr, nullptr, nullptr);
     sqlite3_exec(db, "PRAGMA page_size=4096;", nullptr, nullptr, nullptr);
 
-    auto* s = new SafDb{ db, map, static_cast<size_t>(size), fd };
+    auto* s = new SafDb{ db, map, static_cast<size_t>(size), fd, nullptr };
     return static_cast<jlong>(reinterpret_cast<uintptr_t>(s));
 }
 
@@ -80,6 +92,7 @@ Java_chimahon_audio_WordAudioDatabase_nativeClose(JNIEnv* /*env*/, jobject /*thi
     SafDb* s = as_handle(h);
     if (!s) return;
     sqlite3_close(s->db);
+    delete s->vfsSource;
     if (s->fd >= 0) {
         // mmap path: unmap and close fd
         if (s->map) munmap(s->map, s->size);

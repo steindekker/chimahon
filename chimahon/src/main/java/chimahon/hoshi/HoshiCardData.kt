@@ -66,11 +66,15 @@ class HoshiCardData(
     val catalogUrl: String = BuildConfig.HOSHI_SETUP_URL,
     token: String = BuildConfig.HOSHI_SETUP_TOKEN,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    val sharedClient: HoshiSharedDataClient = HoshiSharedDataClient(context),
 ) {
     private val directory = File(context.filesDir, EnrichmentPackFormat.DIRECTORY)
     private val connections = SetupServerConnections(catalogUrl, token)
 
-    val sentenceModel: JrpSentenceModel = JrpSentenceModel.inDirectory(directory)
+    val sentenceModel: JrpSentenceModel = JrpSentenceModel.inDirectory(
+        directory = directory,
+        externalSource = sharedClient.asExternalSentenceModelSource(),
+    )
 
     // Installs always start from the catalog, which also points the pack at its pack.json.
     val pack: EnrichmentPack = EnrichmentPack(
@@ -80,6 +84,7 @@ class HoshiCardData(
         ioDispatcher = Dispatchers.IO,
         sentenceModel = sentenceModel,
         openConnection = connections::open,
+        externalSource = sharedClient.asExternalPackSource(),
     )
 
     val enricher: CardEnricher = HoshiCardEnricher(pack, sentenceModel, HoshiPreset.markerFallbacks)
@@ -90,9 +95,40 @@ class HoshiCardData(
 
     val packInfo: StateFlow<PackInfo?> = pack.info
     val sentenceModelInstalled: StateFlow<Boolean> = sentenceModel.installed
+    val packSharedFromHoshiReader: StateFlow<Boolean> = pack.usingExternalSource
+    val sentenceModelSharedFromHoshiReader: StateFlow<Boolean> = sentenceModel.usingExternalSource
 
     private val _installState = MutableStateFlow<HoshiCardInstallState>(HoshiCardInstallState.Idle)
     val installState: StateFlow<HoshiCardInstallState> = _installState.asStateFlow()
+
+    /** Re-probes Hoshi Reader's shared ContentProvider (e.g. on app resume) off the main thread. */
+    fun refreshShared() {
+        scope.launch { refreshSharedBlocking() }
+    }
+
+    /** Re-probes Hoshi Reader's shared ContentProvider and local files on IO. */
+    suspend fun refreshSharedBlocking() = withContext(Dispatchers.IO) {
+        pack.refresh()
+    }
+
+    /**
+     * Ensures Hoshi card data is available: inherits in place from Hoshi Reader when installed
+     * (no copy, no download), or pulls from the setup server when missing locally and unavailable
+     * from Hoshi Reader.
+     */
+    suspend fun ensureAvailable(): HoshiCardInstallState = withContext(Dispatchers.IO) {
+        pack.refresh()
+        if (packInfo.value != null && sentenceModelInstalled.value) {
+            return@withContext HoshiCardInstallState.Done
+        }
+        if (!isAvailable) {
+            return@withContext HoshiCardInstallState.Idle
+        }
+        if (_installState.value is HoshiCardInstallState.Running) {
+            return@withContext _installState.value
+        }
+        install()
+    }
 
     /** Installs or updates the data in the app scope, so leaving the screen does not stop it. */
     fun startInstall() {

@@ -14,6 +14,11 @@ object FontManager {
     const val KANJI_STROKE_FONT_FAMILY = "KanjiStrokeOrders"
     const val KANJI_STROKE_FONT_URL = "https://drive.google.com/uc?export=download&id=1TELymEhF0YMK0Ma-fQlpHNmZLg9Xw3zx"
 
+    const val DEFAULT_JP_SUBTITLE_FONT_FAMILY = "Noto Sans CJK JP"
+    const val DEFAULT_JP_SUBTITLE_FONT_FILE = "NotoSansCJKjp-Regular.otf"
+    const val DEFAULT_JP_SUBTITLE_FONT_URL =
+        "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf"
+
     fun isCustomFont(context: Context, fontName: String): Boolean {
         return !defaultFonts.contains(fontName) && getFontFile(context, fontName) != null
     }
@@ -77,6 +82,15 @@ object FontManager {
 
     fun deleteFont(context: Context, fontName: String) {
         getFontFile(context, fontName)?.delete()
+    }
+
+    fun getDefaultJpSubtitleFontFile(context: Context): File {
+        return File(getFontsDir(context), DEFAULT_JP_SUBTITLE_FONT_FILE)
+    }
+
+    fun hasDefaultJpSubtitleFont(context: Context): Boolean {
+        val file = getDefaultJpSubtitleFontFile(context)
+        return file.isFile && file.length() > 0L
     }
 
     fun getKanjiStrokeFontFile(context: Context): File {

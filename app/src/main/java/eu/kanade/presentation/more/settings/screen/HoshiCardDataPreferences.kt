@@ -24,16 +24,24 @@ internal fun hoshiCardDataGroup(): Preference.PreferenceGroup {
     val installState by data.installState.collectAsState()
     val packInfo by data.packInfo.collectAsState()
     val sentenceModelInstalled by data.sentenceModelInstalled.collectAsState()
+    val packShared by data.packSharedFromHoshiReader.collectAsState()
+    val sentenceShared by data.sentenceModelSharedFromHoshiReader.collectAsState()
 
     val installed = packInfo != null && sentenceModelInstalled
+    val allShared = packShared && sentenceShared && installed
     val running = installState is HoshiCardInstallState.Running
     val status = listOf(
-        packInfo?.let { stringResource(MR.strings.pref_hoshi_card_data_pack_installed, it.entries.toString(), it.builtAt) }
-            ?: stringResource(MR.strings.pref_hoshi_card_data_pack_missing),
-        if (sentenceModelInstalled) {
-            stringResource(MR.strings.pref_hoshi_card_data_sentence_installed)
-        } else {
-            stringResource(MR.strings.pref_hoshi_card_data_sentence_missing)
+        packInfo?.let {
+            if (packShared) {
+                stringResource(MR.strings.pref_hoshi_card_data_pack_shared, it.entries.toString(), it.builtAt)
+            } else {
+                stringResource(MR.strings.pref_hoshi_card_data_pack_installed, it.entries.toString(), it.builtAt)
+            }
+        } ?: stringResource(MR.strings.pref_hoshi_card_data_pack_missing),
+        when {
+            sentenceShared && sentenceModelInstalled -> stringResource(MR.strings.pref_hoshi_card_data_sentence_shared)
+            sentenceModelInstalled -> stringResource(MR.strings.pref_hoshi_card_data_sentence_installed)
+            else -> stringResource(MR.strings.pref_hoshi_card_data_sentence_missing)
         },
     ).joinToString("\n")
     val progress = when (val state = installState) {
@@ -53,7 +61,13 @@ internal fun hoshiCardDataGroup(): Preference.PreferenceGroup {
         }
     }
 
-    val action = if (data.isAvailable) {
+    val action = if (allShared) {
+        Preference.PreferenceItem.TextPreference(
+            title = stringResource(MR.strings.pref_hoshi_card_data_shared_title),
+            subtitle = status,
+            onClick = data::refreshShared,
+        )
+    } else if (data.isAvailable) {
         Preference.PreferenceItem.TextPreference(
             title = if (installed) {
                 stringResource(MR.strings.pref_hoshi_card_data_update)
