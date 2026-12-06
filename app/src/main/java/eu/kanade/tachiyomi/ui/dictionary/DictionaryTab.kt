@@ -465,15 +465,87 @@ data object DictionaryTab : Tab {
             }
         }
 
-        // Simple callback for Anki lookup - index maps to results array, glossaryIndex is optional
+        data class PendingDictionaryMine(
+            val resultIndex: Int,
+            val glossaryIndex: Int?,
+            val selectedDict: String?,
+            val popupSelection: String?,
+            val term: String,
+        )
+        var pendingMineOptions by remember { mutableStateOf<PendingDictionaryMine?>(null) }
+
+        fun performAnkiAdd(
+            resultIndex: Int,
+            glossaryIndex: Int?,
+            selectedDict: String?,
+            popupSelection: String?,
+            sentenceOverride: String = "",
+            webImageUrl: String? = null,
+            webImageFallbackUrl: String? = null,
+        ) {
+            val result = results.getOrNull(resultIndex) ?: return
+            val frameIndex = activeTabIndex
+            val expression = result.term.expression
+            scope.launch {
+                val ankiResult = AnkiCardCreator.addToAnki(
+                    context = context,
+                    result = result,
+                    deck = ankiDeck,
+                    model = ankiModel,
+                    fieldMapJson = ankiFieldMap,
+                    tags = ankiTags,
+                    dupCheck = ankiDupCheck,
+                    dupScope = ankiDupScope,
+                    dupAction = ankiDupAction,
+                    sentence = sentenceOverride,
+                    offset = -1,
+                    webImageUrl = webImageUrl,
+                    webImageFallbackUrl = webImageFallbackUrl,
+                    glossaryIndex = glossaryIndex,
+                    popupSelection = popupSelection,
+                    selectedDict = selectedDict,
+                    styles = styles,
+                    forceOpen = false,
+                    type = "novel",
+                    syncOnCreate = ankiSyncOnCreate,
+                    profileId = activeProfile.id,
+                )
+                if (ankiResult is AnkiResult.Success || ankiResult is AnkiResult.CardExists || ankiResult is AnkiResult.OpenCard) {
+                    val frame = lookupStack.getOrNull(frameIndex)
+                    if (frame?.results?.getOrNull(resultIndex)?.term?.expression == expression) {
+                        val newExisting = frame.existingExpressions + expression
+                        lookupStack[frameIndex] = frame.copy(
+                            existingExpressions = newExisting,
+                            existingCardIds = cacheAnkiResultNoteId(
+                                frame.existingCardIds,
+                                expression,
+                                ankiResult,
+                            ),
+                        )
+                    }
+                }
+                when (ankiResult) {
+                    is AnkiResult.Success -> context.toast(MR.strings.anki_card_added)
+                    is AnkiResult.CardExists -> context.toast(MR.strings.anki_card_exists)
+                    is AnkiResult.OpenCard -> AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
+                    is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
+                    is AnkiResult.Error -> context.toast(
+                        context.stringResource(MR.strings.anki_card_error, ankiResult.message),
+                    )
+                    is AnkiResult.NotConfigured -> context.toast(MR.strings.anki_not_configured)
+                }
+            }
+        }
+
+        // Tap opens MineWithOptionsSheet (like Hoshi Reader); forceOpen opens existing note in Anki.
         val onAnkiLookupImpl: ((Int, Int?, String?, String?, Boolean) -> Unit)? = if (ankiEnabled) {
             { resultIndex, glossaryIndex, selectedDict, popupSelection, forceOpen ->
                 val result = results.getOrNull(resultIndex)
                 if (result != null) {
                     val frameIndex = activeTabIndex
                     val expression = result.term.expression
-                    scope.launch {
-                        if (forceOpen) {
+                    if (forceOpen) {
+                        scope.launch {
                             val cachedNoteId = lookupStack.getOrNull(frameIndex)?.existingCardIds?.get(expression)
                             val noteIds = AnkiCardCreator.findExistingCardIds(
                                 context = context,
@@ -491,54 +563,25 @@ data object DictionaryTab : Tab {
                                 )
                             }
                             AnkiDroidBridge(context).guiBrowseNotes(noteIds)
-                            return@launch
                         }
-
-                        val ankiResult = AnkiCardCreator.addToAnki(
-                            context = context,
-                            result = result,
-                            deck = ankiDeck,
-                            model = ankiModel,
-                            fieldMapJson = ankiFieldMap,
-                            tags = ankiTags,
-                            dupCheck = ankiDupCheck,
-                            dupScope = ankiDupScope,
-                            dupAction = ankiDupAction,
+                    } else {
+                        pendingMineOptions = PendingDictionaryMine(
+                            resultIndex = resultIndex,
                             glossaryIndex = glossaryIndex,
-                            popupSelection = popupSelection,
                             selectedDict = selectedDict,
-                            styles = styles,
-                            forceOpen = forceOpen,
-                            type = "novel",
-                            syncOnCreate = ankiSyncOnCreate,
-                            profileId = activeProfile.id,
+                            popupSelection = popupSelection,
+                            term = expression,
                         )
-                        if (ankiResult is AnkiResult.Success || ankiResult is AnkiResult.CardExists || ankiResult is AnkiResult.OpenCard) {
-                            val frame = lookupStack.getOrNull(frameIndex)
-                            if (frame?.results?.getOrNull(resultIndex)?.term?.expression == expression) {
-                                val newExisting = frame.existingExpressions + expression
-                                lookupStack[frameIndex] = frame.copy(
-                                    existingExpressions = newExisting,
-                                    existingCardIds = cacheAnkiResultNoteId(
-                                        frame.existingCardIds,
-                                        expression,
-                                        ankiResult,
-                                    ),
-                                )
-                            }
-                        }
-                        when (ankiResult) {
-                            is AnkiResult.Success -> context.toast(MR.strings.anki_card_added)
-                            is AnkiResult.CardExists -> context.toast(MR.strings.anki_card_exists)
-                            is AnkiResult.OpenCard -> AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
-                            is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
-                            is AnkiResult.Error -> context.toast(
-                                context.stringResource(MR.strings.anki_card_error, ankiResult.message),
-                            )
-                            is AnkiResult.NotConfigured -> context.toast(MR.strings.anki_not_configured)
-                        }
                     }
                 }
+            }
+        } else {
+            null
+        }
+        // Long-press adds instantly without opening the options sheet (identical to Hoshi Reader).
+        val onAnkiQuickAddImpl: ((Int, Int?, String?, String?) -> Unit)? = if (ankiEnabled) {
+            { resultIndex, glossaryIndex, selectedDict, popupSelection ->
+                performAnkiAdd(resultIndex, glossaryIndex, selectedDict, popupSelection)
             }
         } else {
             null
@@ -551,6 +594,14 @@ data object DictionaryTab : Tab {
         val onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)? = remember(ankiEnabled) {
             if (ankiEnabled) {
                 { a, b, c, d, e -> onAnkiLookupRef.value?.invoke(a, b, c, d, e) }
+            } else {
+                null
+            }
+        }
+        val onAnkiQuickAddRef = rememberUpdatedState(onAnkiQuickAddImpl)
+        val onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)? = remember(ankiEnabled) {
+            if (ankiEnabled) {
+                { a, b, c, d -> onAnkiQuickAddRef.value?.invoke(a, b, c, d) }
             } else {
                 null
             }
@@ -803,6 +854,7 @@ data object DictionaryTab : Tab {
                         scrollBehavior = scrollBehavior,
                         showNavigationButtons = showNavigationButtons,
                         onAnkiLookup = onAnkiLookup,
+                        onAnkiQuickAdd = onAnkiQuickAdd,
                         onRecursiveLookup = stableRecursiveLookup,
                         onTabSelect = stableTabSelect,
                         onBack = stableBack,
@@ -838,6 +890,7 @@ data object DictionaryTab : Tab {
                             retainedWebView ?: WebView(context).also { retainedWebView = it }
                         },
                         onAnkiLookup = onAnkiLookup,
+                        onAnkiQuickAdd = onAnkiQuickAdd,
                         onRecursiveLookup = stableRecursiveLookup,
                         onTabSelect = stableTabSelect,
                         onBack = stableBack,
@@ -855,6 +908,27 @@ data object DictionaryTab : Tab {
                         .weight(1f),
                 ) {}
             }
+        }
+
+        pendingMineOptions?.let { req ->
+            MineWithOptionsSheet(
+                term = req.term,
+                currentSentence = null,
+                onConfirm = { pickedSentence, imageChoice ->
+                    val webImage = imageChoice as? MineImageChoice.Web
+                    performAnkiAdd(
+                        resultIndex = req.resultIndex,
+                        glossaryIndex = req.glossaryIndex,
+                        selectedDict = req.selectedDict,
+                        popupSelection = req.popupSelection,
+                        sentenceOverride = pickedSentence.orEmpty(),
+                        webImageUrl = webImage?.url,
+                        webImageFallbackUrl = webImage?.fallbackUrl,
+                    )
+                    pendingMineOptions = null
+                },
+                onDismiss = { pendingMineOptions = null },
+            )
         }
     }
 

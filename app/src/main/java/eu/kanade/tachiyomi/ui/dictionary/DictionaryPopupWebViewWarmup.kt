@@ -142,6 +142,8 @@ internal object DictionaryPopupWebViewWarmup {
         val state = tag as? DictionaryWebViewState ?: return
         state.onAnkiLookup = null
         state.ankiJsBridge.onAnkiLookup = null
+        state.onAnkiQuickAdd = null
+        state.ankiJsBridge.onAnkiQuickAdd = null
         state.onRecursiveLookup = null
         state.onTabSelect = null
         state.onBack = null

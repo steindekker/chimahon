@@ -738,7 +738,7 @@ table {
 .gloss-image-link[data-appearance=monochrome] .gloss-image { opacity: 0; }
 
 /* ── Icons & Buttons ─────────────────────────────────── */
-.word-audio-btn, .anki-add-btn, .anki-open-btn {
+.word-audio-btn, .anki-add-btn, .anki-options-btn, .anki-open-btn {
   background: none;
   border: none;
   padding: 4px;
@@ -753,13 +753,14 @@ table {
   width: 28px;
   height: 28px;
 }
-.word-audio-btn:hover, .anki-add-btn:hover, .anki-open-btn:hover {
+.word-audio-btn:hover, .anki-add-btn:hover, .anki-options-btn:hover, .anki-open-btn:hover {
   background: var(--hover-bg);
   color: var(--fg);
 }
 .anki-open-btn { order: 0; }
-.anki-add-btn { order: 1; }
-.word-audio-btn { order: 2; }
+.anki-options-btn { order: 1; }
+.anki-add-btn { order: 2; }
+.word-audio-btn { order: 3; }
 .anki-add-btn.anki-added { color: #4CAF50; }
 
 .anki-open-btn {
@@ -767,7 +768,7 @@ table {
 }
 
 /* Only constrain SVGs inside icon buttons, not pitch diagrams */
-.word-audio-btn svg, .anki-add-btn svg, .anki-open-btn svg, .dict-arrow svg {
+.word-audio-btn svg, .anki-add-btn svg, .anki-options-btn svg, .anki-open-btn svg, .dict-arrow svg {
   display: block; flex-shrink: 0;
   width: 20px; height: 20px;
   fill: currentColor;

@@ -134,6 +134,7 @@ internal class DictionaryWebViewState(
     @Volatile var contentReadyGeneration: Long = 0
     @Volatile var nextContentReadyRequestId: Long = 0
     var onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)? = null
+    var onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)? = null
     var onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)? = null
     var onTabSelect: ((Int) -> Unit)? = null
     var onBack: (() -> Unit)? = null

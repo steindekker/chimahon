@@ -78,6 +78,7 @@ internal class AnkiJsBridge(
     private val webViewProvider: () -> WebView?,
 ) {
     var onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)? = null
+    var onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)? = null
 
     private val scope = CoroutineScope(Dispatchers.Main + Job())
 
@@ -87,6 +88,20 @@ internal class AnkiJsBridge(
         val gloss = glossary.toIntOrNull()
         scope.launch {
             onAnkiLookup?.invoke(idx, gloss, selectedDict, popupSelection, false)
+        }
+    }
+
+    @JavascriptInterface
+    fun quickAddToAnki(index: String, glossary: String, selectedDict: String, popupSelection: String) {
+        val idx = index.toIntOrNull() ?: return
+        val gloss = glossary.toIntOrNull()
+        scope.launch {
+            val quick = onAnkiQuickAdd
+            if (quick != null) {
+                quick.invoke(idx, gloss, selectedDict, popupSelection)
+            } else {
+                onAnkiLookup?.invoke(idx, gloss, selectedDict, popupSelection, false)
+            }
         }
     }
 

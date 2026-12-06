@@ -369,6 +369,7 @@ private fun NativeCardBuilder.pitchImage(morae: List<String>, high: BooleanArray
 @Composable
 internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)?,
+    onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)?,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)?,
     audioEnabled: Boolean, autoplay: Boolean, accent: Color, onBg: Color,
     onTextSelectionActiveChange: ((Boolean) -> Unit)? = null) {
@@ -473,7 +474,8 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
         if (chrome) Row(Modifier.align(Alignment.TopEnd).offset(y = 10.dp + (headHeight - 28.dp) / 2)) {
             if (audioEnabled) WordAudioButton(model.card.expression, model.card.reading, accent, onBg, autoplay, Modifier.size(28.dp))
             if (onAnkiLookup != null) TermCardAnkiActions(model.card.resultIndex, model.card.expression,
-                selected, profile.ankiDupAction, onAnkiLookup, onBg, popupSelection = selectedText)
+                selected, profile.ankiDupAction, onAnkiLookup, onBg, popupSelection = selectedText,
+                onAnkiQuickAdd = onAnkiQuickAdd)
         }
     }
 }

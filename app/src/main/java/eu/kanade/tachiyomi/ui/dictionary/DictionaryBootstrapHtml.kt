@@ -134,6 +134,16 @@ internal fun getDictionaryBootstrapHtml(
                   );
                 }
               },
+              quickAddToAnki: function(index, glossary, selectedDict, popupSelection) {
+                if (typeof AnkiJsBridge !== 'undefined') {
+                  AnkiJsBridge.quickAddToAnki(
+                    String(index),
+                    String(glossary != null ? glossary : '-1'),
+                    selectedDict || '',
+                    popupSelection || ''
+                  );
+                }
+              },
               openInAnki: function(index, glossary, selectedDict, popupSelection) {
                 if (typeof AnkiJsBridge !== 'undefined') {
                   AnkiJsBridge.openInAnki(

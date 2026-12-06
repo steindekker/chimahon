@@ -245,9 +245,19 @@ fun OcrLookupPopup(
     }
     var contentReady by remember { mutableStateOf(false) }
     var nativeTextSelectionActive by remember { mutableStateOf(false) }
+    data class PendingOcrMine(
+        val index: Int,
+        val glossaryIndex: Int?,
+        val selectedDict: String?,
+        val popupSelection: String?,
+        val term: String,
+        val currentSentence: chimahon.anki.ExampleSentence?,
+    )
+    var pendingMineOptions by remember { mutableStateOf<PendingOcrMine?>(null) }
     LaunchedEffect(visible) {
         if (!visible) {
             nativeTextSelectionActive = false
+            pendingMineOptions = null
         }
     }
     var readyNativeFrameId by remember(visible) { mutableStateOf<String?>(null) }
@@ -687,16 +697,27 @@ fun OcrLookupPopup(
     val minShrinkHeightPx = with(density) { 140.dp.toPx() }
     val minShrinkWidthPx = with(density) { 160.dp.toPx() }
 
-    val screenshotFieldMapped = remember(ankiFieldMap) {
-        hasAnkiFieldMarker(ankiFieldMap, Marker.SCREENSHOT)
+    val effectiveFieldMapForMarkers = remember(ankiFieldMap, ankiModel) {
+        if (
+            (ankiModel.isBlank() || chimahon.anki.HoshiPreset.isHoshiModel(ankiModel)) &&
+            chimahon.anki.LapisPreset.isBlankFieldMap(ankiFieldMap)
+        ) {
+            chimahon.anki.HoshiPreset.defaultFieldMapJson
+        } else {
+            ankiFieldMap
+        }
     }
 
-    val coverFieldMapped = remember(ankiFieldMap) {
-        hasAnkiFieldMarker(ankiFieldMap, Marker.COVER)
+    val screenshotFieldMapped = remember(effectiveFieldMapForMarkers) {
+        hasAnkiFieldMarker(effectiveFieldMapForMarkers, Marker.SCREENSHOT)
     }
 
-    val sentenceAudioFieldMapped = remember(ankiFieldMap) {
-        hasAnkiFieldMarker(ankiFieldMap, Marker.SENTENCE_AUDIO)
+    val coverFieldMapped = remember(effectiveFieldMapForMarkers) {
+        hasAnkiFieldMarker(effectiveFieldMapForMarkers, Marker.COVER)
+    }
+
+    val sentenceAudioFieldMapped = remember(effectiveFieldMapForMarkers) {
+        hasAnkiFieldMarker(effectiveFieldMapForMarkers, Marker.SENTENCE_AUDIO)
     }
 
     fun performAnkiLookup(
@@ -705,15 +726,19 @@ fun OcrLookupPopup(
         selectedDict: String? = null,
         popupSelection: String? = null,
         forceOpen: Boolean = false,
+        sentenceOverride: String? = null,
+        imageOverride: eu.kanade.tachiyomi.ui.dictionary.MineImageChoice? = null,
     ) {
         val result = results.getOrNull(index) ?: return
         val miningFrame = currentFrame
-        val miningSentence = miningFrame?.sentence ?: fullText
-        val miningOffset = result.matched
+        val baseSentence = miningFrame?.sentence ?: fullText
+        val baseOffset = result.matched
             .takeIf { it.isNotBlank() }
-            ?.let { miningSentence.indexOf(it) }
+            ?.let { baseSentence.indexOf(it) }
             ?.takeIf { it >= 0 }
             ?: (miningFrame?.sentenceOffset ?: charOffset)
+        val miningSentence = sentenceOverride ?: baseSentence
+        val miningOffset = if (sentenceOverride != null) -1 else baseOffset
 
         // Local helper to update the state, which triggers the optimized JS call via DictionaryEntryWebView
         fun updateStatus(expression: String, noteId: Long? = null) {
@@ -750,7 +775,10 @@ fun OcrLookupPopup(
             return
         }
 
-        val shouldUseCropMode = screenshotFieldMapped && cropMode == "crop" && onCropTriggered != null
+        val shouldUseCropMode = screenshotFieldMapped &&
+            cropMode == "crop" &&
+            onCropTriggered != null &&
+            (imageOverride == null || imageOverride == eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Screenshot)
 
         if (shouldUseCropMode) {
             miningScope.launch {
@@ -822,20 +850,38 @@ fun OcrLookupPopup(
             }
         } else {
             miningScope.launch {
-                val encoding = if (screenshotFieldMapped && cropMode != "no_screenshot") {
-                    onRequestScreenshot?.invoke()?.let { ImageEncoder.encode(it) }
-                } else {
-                    null
+                val webImage = imageOverride as? eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Web
+                val webImageUrl = webImage?.url
+                val webImageFallbackUrl = webImage?.fallbackUrl
+                val resolvedCoverBytes = when (imageOverride) {
+                    eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.None -> null
+                    is eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Web -> null
+                    eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Cover -> onRequestCover?.invoke()
+                    eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Screenshot, null ->
+                        if (coverFieldMapped) onRequestCover?.invoke() else null
                 }
-                val screenshotBytes = if (
-                    cropMode == chimahon.anki.AnkiScreenshotMode.ANIMATED_SCENE.storageValue &&
-                    onRequestAnimatedScene != null
-                ) {
-                    onRequestAnimatedScene.invoke()
-                } else {
-                    encoding?.bytes
+                val screenshotBytes = when (imageOverride) {
+                    eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.None -> null
+                    is eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Web -> null
+                    eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Cover ->
+                        if (screenshotFieldMapped) resolvedCoverBytes else null
+                    eu.kanade.tachiyomi.ui.dictionary.MineImageChoice.Screenshot, null -> {
+                        val encoding = if (screenshotFieldMapped && cropMode != "no_screenshot") {
+                            onRequestScreenshot?.invoke()?.let { ImageEncoder.encode(it) }
+                        } else {
+                            null
+                        }
+                        if (
+                            cropMode == chimahon.anki.AnkiScreenshotMode.ANIMATED_SCENE.storageValue &&
+                            onRequestAnimatedScene != null
+                        ) {
+                            onRequestAnimatedScene.invoke()
+                        } else {
+                            encoding?.bytes
+                        }
+                    }
                 }
-                val coverBytes = if (coverFieldMapped) onRequestCover?.invoke() else null
+                val coverBytes = if (coverFieldMapped) resolvedCoverBytes else null
                 val sentenceAudioBytes = if (sentenceAudioFieldMapped && mediaRequest == null) {
                     onRequestSentenceAudio?.invoke()
                 } else {
@@ -856,6 +902,8 @@ fun OcrLookupPopup(
                     media = mediaInfo,
                     glossaryIndex = glossaryIndex,
                     screenshotBytes = screenshotBytes,
+                    webImageUrl = webImageUrl,
+                    webImageFallbackUrl = webImageFallbackUrl,
                     coverBytes = coverBytes,
                     sentenceAudioBytes = sentenceAudioBytes,
                     selection = result.matched,
@@ -895,13 +943,49 @@ fun OcrLookupPopup(
         }
     }
 
-    // Impl stays fresh per recomposition (it captures the current `performAnkiLookup`
-    // instance, which closes over the current results/frame/field-map); the ref + remembered
-    // wrapper give downstream a stable identity. Remembering the forwarding lambda directly
-    // would pin the first lookup's results and mine the wrong card after a re-lookup.
+    // Tap opens MineWithOptionsSheet (like Hoshi Reader); forceOpen opens existing note in Anki.
     val onAnkiLookupImpl: ((Int, Int?, String?, String?, Boolean) -> Unit)? = if (ankiEnabled) {
         { index, glossaryIndex, selectedDict, popupSelection, forceOpen ->
-            performAnkiLookup(index, glossaryIndex, selectedDict, popupSelection, forceOpen)
+            if (forceOpen) {
+                performAnkiLookup(index, glossaryIndex, selectedDict, popupSelection, forceOpen = true)
+            } else {
+                val result = results.getOrNull(index)
+                if (result != null) {
+                    val miningFrame = currentFrame
+                    val baseSentence = miningFrame?.sentence ?: fullText
+                    val baseOffset = result.matched
+                        .takeIf { it.isNotBlank() }
+                        ?.let { baseSentence.indexOf(it) }
+                        ?.takeIf { it >= 0 }
+                        ?: (miningFrame?.sentenceOffset ?: charOffset)
+                    val currentSentence = baseSentence.takeIf { it.isNotBlank() }?.let { sentence ->
+                        chimahon.anki.ExampleSentence(
+                            text = sentence,
+                            highlights = eu.kanade.tachiyomi.ui.dictionary.currentSentenceHighlights(
+                                sentence = sentence,
+                                matched = result.matched,
+                                offset = baseOffset,
+                            ),
+                        )
+                    }
+                    pendingMineOptions = PendingOcrMine(
+                        index = index,
+                        glossaryIndex = glossaryIndex,
+                        selectedDict = selectedDict,
+                        popupSelection = popupSelection,
+                        term = result.term.expression,
+                        currentSentence = currentSentence,
+                    )
+                }
+            }
+        }
+    } else {
+        null
+    }
+    // Long-press adds instantly without opening the options sheet (identical to Hoshi Reader).
+    val onAnkiQuickAddImpl: ((Int, Int?, String?, String?) -> Unit)? = if (ankiEnabled) {
+        { index, glossaryIndex, selectedDict, popupSelection ->
+            performAnkiLookup(index, glossaryIndex, selectedDict, popupSelection, forceOpen = false)
         }
     } else {
         null
@@ -910,6 +994,14 @@ fun OcrLookupPopup(
     val onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)? = remember(ankiEnabled) {
         if (ankiEnabled) {
             { a, b, c, d, e -> onAnkiLookupRef.value?.invoke(a, b, c, d, e) }
+        } else {
+            null
+        }
+    }
+    val onAnkiQuickAddRef = rememberUpdatedState(onAnkiQuickAddImpl)
+    val onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)? = remember(ankiEnabled) {
+        if (ankiEnabled) {
+            { a, b, c, d -> onAnkiQuickAddRef.value?.invoke(a, b, c, d) }
         } else {
             null
         }
@@ -1696,6 +1788,7 @@ fun OcrLookupPopup(
                             scrollBehavior = scrollBehavior,
                             showNavigationButtons = showNavigationButtons,
                             onAnkiLookup = onAnkiLookup,
+                            onAnkiQuickAdd = onAnkiQuickAdd,
                             onRecursiveLookup = onRecursiveLookup,
                             onTabSelect = onTabSelect,
                             onBack = onBack,
@@ -1739,6 +1832,7 @@ fun OcrLookupPopup(
                             entryJsons = entryJsons,
                             webViewProvider = { webView },
                             onAnkiLookup = onAnkiLookup,
+                            onAnkiQuickAdd = onAnkiQuickAdd,
                             onRecursiveLookup = onRecursiveLookup,
                             onTabSelect = onTabSelect,
                             onBack = onBack,
@@ -1864,6 +1958,38 @@ fun OcrLookupPopup(
             initialEntryJsons = request.entryJsons,
             isRecursiveChild = true,
             titleId = titleId,
+        )
+    }
+
+    pendingMineOptions?.let { req ->
+        val screenshotLoader: (suspend () -> Bitmap?)? =
+            if (screenshotFieldMapped && cropMode != "no_screenshot" && (screenshot != null || onRequestScreenshot != null)) {
+                remember(screenshot, onRequestScreenshot) {
+                    { screenshot ?: onRequestScreenshot?.invoke() }
+                }
+            } else {
+                null
+            }
+        val coverLoader: (suspend () -> ByteArray?)? =
+            if (onRequestCover != null) onRequestCover else null
+        eu.kanade.tachiyomi.ui.dictionary.MineWithOptionsSheet(
+            term = req.term,
+            currentSentence = req.currentSentence,
+            screenshotLoader = screenshotLoader,
+            coverLoader = coverLoader,
+            onConfirm = { pickedSentence, imageChoice ->
+                performAnkiLookup(
+                    index = req.index,
+                    glossaryIndex = req.glossaryIndex,
+                    selectedDict = req.selectedDict,
+                    popupSelection = req.popupSelection,
+                    forceOpen = false,
+                    sentenceOverride = pickedSentence,
+                    imageOverride = imageChoice,
+                )
+                pendingMineOptions = null
+            },
+            onDismiss = { pendingMineOptions = null },
         )
     }
 }

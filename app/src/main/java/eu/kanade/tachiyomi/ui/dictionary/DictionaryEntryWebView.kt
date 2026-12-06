@@ -56,6 +56,7 @@ fun DictionaryEntryWebView(
     modifier: Modifier = Modifier,
     webViewProvider: ((android.content.Context) -> WebView)? = null,
     onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)? = null,
+    onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)? = null,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)? = null,
     onTabSelect: ((Int) -> Unit)? = null,
     onBack: (() -> Unit)? = null,
@@ -244,6 +245,8 @@ fun DictionaryEntryWebView(
                 }
                 state.onAnkiLookup = onAnkiLookup
                 state.ankiJsBridge.onAnkiLookup = onAnkiLookup
+                state.onAnkiQuickAdd = onAnkiQuickAdd
+                state.ankiJsBridge.onAnkiQuickAdd = onAnkiQuickAdd
 state.onRecursiveLookup = onRecursiveLookup
                     state.onTabSelect = onTabSelect
                 state.onBack = onBack
@@ -304,6 +307,7 @@ state.onRecursiveLookup = onRecursiveLookup
                 state?.pendingMediaDataUris = null
                 state?.pendingRenderSignature = null
                 state?.ankiJsBridge?.onAnkiLookup = null
+                state?.ankiJsBridge?.onAnkiQuickAdd = null
                 state?.payloadBridge?.rawPayloadJson = ""
                 state?.payloadBridge?.rawEntryJsons = emptyList()
             },

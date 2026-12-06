@@ -237,6 +237,8 @@ object AnkiCardCreator {
     internal var fieldMapParser: (String) -> Map<String, String> = ::parseFieldMap
     @Volatile
     internal var cardEnricherProvider: () -> CardEnricher = HoshiCardData::currentEnricher
+    @Volatile
+    internal var remoteImageFetcher: suspend (String) -> PreparedAnkiMediaPayload? = ::fetchRemoteImagePayload
 
     internal fun resetBridgeFactoryForTests() {
         bridgeFactory = ::AnkiDroidBridge
@@ -248,6 +250,10 @@ object AnkiCardCreator {
 
     internal fun resetCardEnricherProviderForTests() {
         cardEnricherProvider = HoshiCardData::currentEnricher
+    }
+
+    internal fun resetRemoteImageFetcherForTests() {
+        remoteImageFetcher = ::fetchRemoteImagePayload
     }
 
     private data class DictionaryMediaReference(
@@ -293,6 +299,8 @@ object AnkiCardCreator {
         offset: Int = -1,
         media: MediaInfo? = null,
         screenshotBytes: ByteArray? = null,
+        webImageUrl: String? = null,
+        webImageFallbackUrl: String? = null,
         coverBytes: ByteArray? = null,
         sentenceAudioBytes: ByteArray? = null,
         sentenceAudioExtension: String = "m4a",
@@ -351,6 +359,9 @@ object AnkiCardCreator {
                 // If the caller provided a manual selection override, use that instead.
                 val boldTarget = selection?.takeIf { it.isNotEmpty() } ?: result.matched
                 buildCloze(sentence, offset, result.term.expression, result.term.reading, boldTarget)
+            } else if (sentence.isNotEmpty()) {
+                val boldTarget = selection?.takeIf { it.isNotEmpty() } ?: result.matched
+                HoshiCardRendering.cloze(sentence, -1, boldTarget, result.term.expression, result.term.reading)
             } else {
                 null
             }
@@ -449,9 +460,17 @@ object AnkiCardCreator {
                         ).let(hoshiRender::fill)
                     }
             }
+            val screenshotPayload = when {
+                hasScreenshotMarker && !webImageUrl.isNullOrBlank() ->
+                    remoteImageFetcher(webImageUrl)
+                        ?: webImageFallbackUrl
+                            ?.takeIf { it.isNotBlank() && it != webImageUrl }
+                            ?.let { remoteImageFetcher(it) }
+                screenshotBytes != null -> PreparedAnkiMediaPayload(generateScreenshotFilename(screenshotBytes), screenshotBytes)
+                else -> null
+            }
             val preparedMedia = PreparedAnkiCardMedia(
-                screenshot = screenshotBytes
-                    ?.let { PreparedAnkiMediaPayload(generateScreenshotFilename(it), it) },
+                screenshot = screenshotPayload,
                 cover = if (hasCoverMarker && coverBytes != null) prepareCoverPayload(coverBytes) else null,
                 wordAudio = if (hasWordAudioMarker) prepareWordAudioPayload(result) else null,
                 dictionaryMedia = prepareDictionaryMedia(exportMedia),

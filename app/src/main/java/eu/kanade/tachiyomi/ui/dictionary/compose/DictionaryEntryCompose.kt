@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Pending
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
@@ -305,6 +306,7 @@ fun DictionaryEntryCompose(
     historyScrollState: androidx.compose.foundation.lazy.LazyListState? = null,
     modifier: Modifier = Modifier,
     onAnkiLookup: ((Int, Int?, String?, String?, Boolean) -> Unit)? = null,
+    onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)? = null,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)? = null,
     onTabSelect: ((Int) -> Unit)? = null,
     onBack: (() -> Unit)? = null,
@@ -705,7 +707,7 @@ fun DictionaryEntryCompose(
                         items(count = effectivePlan.nativeCards.size, key = { "native-card-$it" },
                             contentType = { "native-card" }) { index ->
                             NativeTermCardContent(effectivePlan.nativeCards[index], activeProfile,
-                                onAnkiLookup, onRecursiveLookup, wordAudioEnabled, wordAudioAutoplayOverride == true,
+                                onAnkiLookup, onAnkiQuickAdd, onRecursiveLookup, wordAudioEnabled, wordAudioAutoplayOverride == true,
                                 accent, onBg,
                                 onTextSelectionActiveChange = { active ->
                                     activeSelectionCards = if (active) {
@@ -1019,22 +1021,42 @@ internal fun TermCardAnkiActions(
     onAnkiLookup: (Int, Int?, String?, String?, Boolean) -> Unit,
     onBg: Color,
     popupSelection: String? = null,
+    onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)? = null,
 ) {
     val alreadyAdded = expression in LocalExistingExpressions.current
     val showAdd = !alreadyAdded || dupAction != "prevent"
-    val addAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, false) }
+    val quickAddAction = rememberUpdatedState {
+        if (onAnkiQuickAdd != null) {
+            onAnkiQuickAdd(resultIndex, null, selectedDict, popupSelection)
+        } else {
+            onAnkiLookup(resultIndex, null, selectedDict, popupSelection, false)
+        }
+    }
+    val optionsAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, false) }
     val openAction = rememberUpdatedState { onAnkiLookup(resultIndex, null, selectedDict, popupSelection, true) }
-    val onAdd = remember { { addAction.value() } }
+    val onQuickAdd = remember { { quickAddAction.value() } }
+    val onOptions = remember { { optionsAction.value() } }
     val onOpen = remember { { openAction.value() } }
     if (showAdd) {
         IconButton(
-            onClick = onAdd,
+            onClick = onQuickAdd,
             modifier = Modifier.size(28.dp),
         ) {
             Icon(
                 imageVector = if (alreadyAdded) Icons.Outlined.Check else Icons.Outlined.Add,
-                contentDescription = null,
+                contentDescription = if (alreadyAdded) "Already in Anki" else "Add to Anki",
                 tint = if (alreadyAdded) Color(0xFF4CAF50) else onBg.copy(alpha = 0.6f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        IconButton(
+            onClick = onOptions,
+            modifier = Modifier.size(28.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Pending,
+                contentDescription = "Add to Anki with options",
+                tint = onBg.copy(alpha = 0.6f),
                 modifier = Modifier.size(20.dp),
             )
         }
