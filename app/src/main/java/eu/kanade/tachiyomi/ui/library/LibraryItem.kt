@@ -18,6 +18,7 @@ data class LibraryItem(
     val useLangIcon: Boolean = true,
     val source: Source? = null,
     // KMK <--
+    val isHidden: Boolean = false,
     private val sourceManager: SourceManager = Injekt.get(),
 ) {
     val id: Long = libraryManga.id

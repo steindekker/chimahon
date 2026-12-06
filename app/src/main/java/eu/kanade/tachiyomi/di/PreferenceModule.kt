@@ -27,6 +27,7 @@ import tachiyomi.core.common.storage.AndroidStorageFolderProvider
 import tachiyomi.domain.backup.service.BackupPreferences
 import tachiyomi.domain.download.service.DownloadPreferences
 import tachiyomi.domain.history.service.HistoryPreferences
+import eu.kanade.tachiyomi.ui.library.hidden.HiddenMangaManager
 import tachiyomi.domain.library.service.LibraryPreferences
 import tachiyomi.domain.library.service.NovelLibraryPreferences
 import tachiyomi.domain.storage.service.StoragePreferences
@@ -58,6 +59,9 @@ class PreferenceModule(val app: Application) : InjektModule {
         }
         addSingletonFactory {
             LibraryPreferences(get())
+        }
+        addSingletonFactory {
+            HiddenMangaManager(get<LibraryPreferences>())
         }
         addSingletonFactory {
             NovelLibraryPreferences(get())

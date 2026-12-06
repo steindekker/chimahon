@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -77,6 +78,7 @@ import eu.kanade.tachiyomi.ui.browse.source.feed.SourceFeedScreen
 import eu.kanade.tachiyomi.ui.browse.source.globalsearch.GlobalSearchScreen
 import eu.kanade.tachiyomi.ui.category.CategoryScreen
 import eu.kanade.tachiyomi.ui.home.HomeScreen
+import eu.kanade.tachiyomi.ui.library.hidden.HiddenMangaManager
 import eu.kanade.tachiyomi.ui.manga.merged.EditMergedSettingsDialog
 import eu.kanade.tachiyomi.ui.manga.notes.MangaNotesScreen
 import eu.kanade.tachiyomi.ui.manga.track.TrackInfoDialogHomeScreen
@@ -306,6 +308,11 @@ class MangaScreen(
         // KMK <--
 
         var showMangaStats by remember { mutableStateOf(false) }
+        val hiddenMangaManager = remember { Injekt.get<HiddenMangaManager>() }
+        val hiddenMangaIds by hiddenMangaManager.hiddenMangaIds.collectAsState(
+            initial = hiddenMangaManager.currentHiddenMangaIds(),
+        )
+        val isHidden = successState.manga.id in hiddenMangaIds
 
         MangaScreen(
             state = successState,
@@ -400,6 +407,28 @@ class MangaScreen(
             }.takeIf { isHttpSource },
             onDownloadActionClicked = screenModel::runDownloadAction.takeIf { !successState.source.isLocalOrStub() },
             onEditCategoryClicked = screenModel::showChangeCategoryDialog.takeIf { successState.manga.favorite },
+            isHidden = isHidden,
+            onToggleHiddenClicked = {
+                val hide = !isHidden
+                val mangaId = successState.manga.id
+                hiddenMangaManager.setHidden(mangaId, hide)
+                scope.launch {
+                    val msgRes = if (hide) {
+                        MR.strings.manga_hidden_snackbar
+                    } else {
+                        MR.strings.manga_unhidden_snackbar
+                    }
+                    val result = screenModel.snackbarHostState.showSnackbar(
+                        message = context.stringResource(msgRes),
+                        actionLabel = context.stringResource(MR.strings.action_undo),
+                        withDismissAction = true,
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        hiddenMangaManager.setHidden(mangaId, !hide)
+                    }
+                }
+                Unit
+            }.takeIf { successState.manga.favorite || isHidden },
             onEditFetchIntervalClicked = screenModel::showSetFetchIntervalDialog.takeIf {
                 successState.manga.favorite
             },

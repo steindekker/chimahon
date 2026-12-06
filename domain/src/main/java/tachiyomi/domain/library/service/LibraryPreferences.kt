@@ -128,6 +128,11 @@ class LibraryPreferences(
 
     fun markDuplicateReadChapterAsRead() = preferenceStore.getStringSet("mark_duplicate_read_chapter_read", emptySet())
 
+    fun hiddenMangaIds() = preferenceStore.getStringSet(
+        Preference.privateKey("hidden_manga_ids"),
+        emptySet(),
+    )
+
     // region Filter
 
     fun filterDownloaded() = preferenceStore.getEnum(

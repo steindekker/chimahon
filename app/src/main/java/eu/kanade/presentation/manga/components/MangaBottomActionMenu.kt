@@ -296,6 +296,8 @@ fun LibraryBottomActionMenu(
     onClickResetInfo: (() -> Unit)?,
     // SY <--
     onTrackAddClicked: (() -> Unit)? = null,
+    unhideSelectedManga: Boolean = false,
+    onHideClicked: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     AnimatedVisibility(
@@ -416,6 +418,21 @@ fun LibraryBottomActionMenu(
                             DropdownMenuItem(
                                 text = { Text(stringResource(MR.strings.migrate)) },
                                 onClick = onMigrateClicked,
+                            )
+                        }
+                        if (onHideClicked != null) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(
+                                            if (unhideSelectedManga) MR.strings.action_unhide else MR.strings.action_hide,
+                                        ),
+                                    )
+                                },
+                                onClick = {
+                                    overflowMenuOpen = false
+                                    onHideClicked()
+                                },
                             )
                         }
                         DropdownMenuItem(

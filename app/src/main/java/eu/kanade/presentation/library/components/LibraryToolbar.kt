@@ -1,22 +1,32 @@
 package eu.kanade.presentation.library.components
 
 import android.content.Context
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.FlipToBack
 import androidx.compose.material.icons.outlined.SelectAll
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarActions
@@ -58,6 +68,8 @@ fun LibraryToolbar(
     updateLibraryTitle: String? = null,
     onClickBrowseSources: (() -> Unit)? = null,
     browseSourcesTitle: String? = null,
+    showHiddenManga: Boolean = false,
+    onLongClickTitle: (() -> Unit)? = null,
 ) = when {
     selectedCount > 0 -> LibrarySelectionToolbar(
         selectedCount = selectedCount,
@@ -89,6 +101,8 @@ fun LibraryToolbar(
         updateLibraryTitle = updateLibraryTitle,
         onClickBrowseSources = onClickBrowseSources,
         browseSourcesTitle = browseSourcesTitle,
+        showHiddenManga = showHiddenManga,
+        onLongClickTitle = onLongClickTitle,
     )
 }
 
@@ -117,12 +131,32 @@ private fun LibraryRegularToolbar(
     updateLibraryTitle: String? = null,
     onClickBrowseSources: (() -> Unit)? = null,
     browseSourcesTitle: String? = null,
+    showHiddenManga: Boolean = false,
+    onLongClickTitle: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val pillAlpha = if (isSystemInDarkTheme()) 0.12f else 0.08f
     SearchToolbar(
         titleContent = titleContent ?: {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            val titleInteraction = remember { MutableInteractionSource() }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = if (onLongClickTitle != null) {
+                    Modifier.combinedClickable(
+                        interactionSource = titleInteraction,
+                        indication = null,
+                        onClick = {},
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongClickTitle()
+                        },
+                    )
+                } else {
+                    Modifier
+                },
+            ) {
                 Text(
                     text = title.text,
                     maxLines = 1,
@@ -134,6 +168,14 @@ private fun LibraryRegularToolbar(
                         text = "${title.numberOfManga}",
                         color = MaterialTheme.colorScheme.onBackground.copy(alpha = pillAlpha),
                         fontSize = 14.sp,
+                    )
+                }
+                if (showHiddenManga) {
+                    Icon(
+                        imageVector = Icons.Outlined.VisibilityOff,
+                        contentDescription = stringResource(MR.strings.library_showing_hidden),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }

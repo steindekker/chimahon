@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LocalLibrary
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -30,6 +31,17 @@ internal fun DownloadsBadge(count: Long) {
             text = "$count",
             color = MaterialTheme.colorScheme.tertiary,
             textColor = MaterialTheme.colorScheme.onTertiary,
+        )
+    }
+}
+
+@Composable
+internal fun HiddenBadge(isHidden: Boolean) {
+    if (isHidden) {
+        Badge(
+            imageVector = Icons.Outlined.VisibilityOff,
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

@@ -1924,4 +1924,12 @@
     <string name="pref_hoshi_card_data_error_unreachable">Could not reach the setup server. Check the connection and try again.</string>
     <string name="pref_hoshi_card_data_error_damaged">A download was damaged. Try again.</string>
     <string name="pref_hoshi_card_data_error_format">This version cannot read the server\'s data. Update the app.</string>
+
+    <!-- Hidden manga -->
+    <string name="action_hide">Hide</string>
+    <string name="action_unhide">Unhide</string>
+    <string name="library_showing_hidden">Showing hidden manga</string>
+    <string name="library_hidden_manga">Hidden manga</string>
+    <string name="manga_hidden_snackbar">Hidden from library</string>
+    <string name="manga_unhidden_snackbar">Shown in library</string>
 </resources>

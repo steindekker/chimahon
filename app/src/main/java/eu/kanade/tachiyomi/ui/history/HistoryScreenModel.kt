@@ -9,6 +9,7 @@ import eu.kanade.core.util.insertSeparators
 import eu.kanade.domain.manga.interactor.UpdateManga
 import eu.kanade.domain.track.interactor.AddTracks
 import eu.kanade.presentation.history.HistoryUiModel
+import eu.kanade.tachiyomi.ui.library.hidden.HiddenMangaManager
 import eu.kanade.tachiyomi.util.lang.toLocalDate
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -69,6 +70,7 @@ class HistoryScreenModel(
     // KMK -->
     private val historyPreferences: HistoryPreferences = Injekt.get(),
     // KMK <--
+    private val hiddenMangaManager: HiddenMangaManager = Injekt.get(),
 ) : StateScreenModel<HistoryScreenModel.State>(State()) {
 
     private val _events: Channel<Event> = Channel(Channel.UNLIMITED)
@@ -92,15 +94,24 @@ class HistoryScreenModel(
             ) { query, itemPreferences -> query to itemPreferences }
                 .flatMapLatest { (query, pref) ->
                     // KMK <--
-                    getHistory.subscribe(
-                        query ?: "",
-                        // KMK -->
-                        unfinishedManga = pref.filterUnfinishedManga.toBooleanOrNull(),
-                        unfinishedChapter = pref.filterUnfinishedChapter.toBooleanOrNull(),
-                        nonLibraryEntries = pref.filterNonLibraryManga.toBooleanOrNull(),
-                        // KMK <--
-                    )
-                        .distinctUntilChanged()
+                    combine(
+                        getHistory.subscribe(
+                            query ?: "",
+                            // KMK -->
+                            unfinishedManga = pref.filterUnfinishedManga.toBooleanOrNull(),
+                            unfinishedChapter = pref.filterUnfinishedChapter.toBooleanOrNull(),
+                            nonLibraryEntries = pref.filterNonLibraryManga.toBooleanOrNull(),
+                            // KMK <--
+                        ).distinctUntilChanged(),
+                        hiddenMangaManager.hiddenMangaIds,
+                        hiddenMangaManager.showHidden,
+                    ) { historyList, hiddenIds, showHidden ->
+                        if (showHidden || hiddenIds.isEmpty()) {
+                            historyList
+                        } else {
+                            historyList.filter { HiddenMangaManager.isVisible(it.mangaId, hiddenIds, showHidden) }
+                        }
+                    }
                         .catch { error ->
                             logcat(LogPriority.ERROR, error)
                             _events.send(Event.InternalError)

@@ -112,6 +112,7 @@ import tachiyomi.domain.manga.interactor.GetSearchTags
 import tachiyomi.domain.manga.interactor.GetSearchTitles
 import tachiyomi.domain.manga.interactor.SetCustomMangaInfo
 import tachiyomi.domain.manga.model.CustomMangaInfo
+import eu.kanade.tachiyomi.ui.library.hidden.HiddenMangaManager
 import tachiyomi.domain.manga.model.Manga
 import tachiyomi.domain.manga.model.MangaUpdate
 import tachiyomi.domain.manga.model.applyFilter
@@ -162,6 +163,7 @@ class LibraryScreenModel(
     // KMK -->
     private val smartSearchMerge: SmartSearchMerge = Injekt.get(),
     // KMK <--
+    private val hiddenMangaManager: HiddenMangaManager = Injekt.get(),
 ) : StateScreenModel<LibraryScreenModel.State>(State()) {
 
     // SY -->
@@ -175,6 +177,26 @@ class LibraryScreenModel(
         mutableState.update { state ->
             state.copy(activeCategoryIndex = libraryPreferences.lastUsedCategory().get())
         }
+        combine(
+            hiddenMangaManager.hiddenMangaIds,
+            hiddenMangaManager.showHidden,
+            ::Pair,
+        )
+            .onEach { (hiddenIds, showHidden) ->
+                mutableState.update { state ->
+                    val nextSelection = if (showHidden) {
+                        state.selection
+                    } else {
+                        state.selection.filterNotTo(HashSet()) { it in hiddenIds }
+                    }
+                    state.copy(
+                        hiddenMangaIds = hiddenIds,
+                        showHiddenManga = showHidden,
+                        selection = nextSelection,
+                    )
+                }
+            }
+            .launchIn(screenModelScope)
         screenModelScope.launchIO {
             combine(
                 combine(
@@ -782,8 +804,14 @@ class LibraryScreenModel(
             getLibraryManga.subscribe(),
             getLibraryItemPreferencesFlow(),
             downloadCache.changes,
-        ) { libraryManga, preferences, _ ->
-            libraryManga.map { manga ->
+            hiddenMangaManager.hiddenMangaIds,
+            hiddenMangaManager.showHidden,
+        ) { libraryManga, preferences, _, hiddenIds, showHidden ->
+            libraryManga
+                .filter { manga ->
+                    HiddenMangaManager.isVisible(manga.id, hiddenIds, showHidden)
+                }
+                .map { manga ->
                 // Display mode based on user preference: take it from global library setting or category
                 // KMK -->
                 val source = sourceManager.getOrStub(manga.manga.source)
@@ -833,6 +861,7 @@ class LibraryScreenModel(
                         null
                     },
                     // KMK <--
+                    isHidden = manga.id in hiddenIds,
                 )
             }
         }
@@ -1701,6 +1730,22 @@ class LibraryScreenModel(
         val favoritesById by lazy { favorites.associateBy { it.id } }
     }
 
+    fun toggleShowHiddenManga() {
+        hiddenMangaManager.toggleShowHidden()
+    }
+
+    fun setSelectedMangaHidden(hidden: Boolean): Set<Long> {
+        val ids = state.value.selection.toSet()
+        if (ids.isEmpty()) return emptySet()
+        hiddenMangaManager.setHidden(ids, hidden)
+        clearSelection()
+        return ids
+    }
+
+    fun setMangaHidden(mangaIds: Set<Long>, hidden: Boolean) {
+        hiddenMangaManager.setHidden(mangaIds, hidden)
+    }
+
     @Immutable
     data class State(
         val isInitialized: Boolean = false,
@@ -1729,6 +1774,8 @@ class LibraryScreenModel(
         val includedCategories: ImmutableSet<Long> = persistentSetOf(),
         val excludedCategories: ImmutableSet<Long> = persistentSetOf(),
         // KMK <--
+        val showHiddenManga: Boolean = false,
+        val hiddenMangaIds: Set<Long> = emptySet(),
     ) {
         /**
          * The grouped tabs which is displayed above the library screen.
@@ -1749,6 +1796,9 @@ class LibraryScreenModel(
         val isLibraryEmpty = libraryData.favorites.isEmpty()
 
         val selectionMode = selection.isNotEmpty()
+
+        val unhideSelectedManga: Boolean
+            get() = HiddenMangaManager.shouldUnhideSelected(selection, hiddenMangaIds)
 
         val selectedManga by lazy { selection.mapNotNull { libraryData.favoritesById[it]?.libraryManga?.manga } }
 

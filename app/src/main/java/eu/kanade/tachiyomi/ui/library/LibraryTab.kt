@@ -8,15 +8,17 @@ import androidx.compose.animation.graphics.res.animatedVectorResource
 import dev.icerock.moko.resources.StringResource
 import androidx.compose.animation.graphics.res.rememberAnimatedVectorPainter
 import androidx.compose.animation.graphics.vector.AnimatedImageVector
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -321,11 +323,15 @@ data object LibraryTab : Tab {
                                 onDismissDropdown = onDismissDropdown,
                                 libraryMode = libraryMode,
                                 onModeSelected = onModeSelected,
+                                showHiddenManga = state.showHiddenManga,
+                                onLongClickTitle = screenModel::toggleShowHiddenManga,
                             )
                         }
                     } else {
                         null
                     },
+                    showHiddenManga = state.showHiddenManga,
+                    onLongClickTitle = screenModel::toggleShowHiddenManga,
                     onClickUnselectAll = screenModel::clearSelection,
                     onClickSelectAll = screenModel::selectAll,
                     onClickInvertSelection = screenModel::invertSelection,
@@ -456,6 +462,28 @@ data object LibraryTab : Tab {
                     }.takeIf {
                         state.selectionMode &&
                             Injekt.get<TrackerManager>().loggedInTrackers().any { it !is EnhancedTracker }
+                    },
+                    unhideSelectedManga = state.unhideSelectedManga,
+                    onHideClicked = {
+                        val hide = !state.unhideSelectedManga
+                        val affectedIds = screenModel.setSelectedMangaHidden(hide)
+                        if (affectedIds.isNotEmpty()) {
+                            scope.launch {
+                                val msgRes = if (hide) {
+                                    MR.strings.manga_hidden_snackbar
+                                } else {
+                                    MR.strings.manga_unhidden_snackbar
+                                }
+                                val result = snackbarHostState.showSnackbar(
+                                    message = context.stringResource(msgRes),
+                                    actionLabel = context.stringResource(MR.strings.action_undo),
+                                    withDismissAction = true,
+                                )
+                                if (result == SnackbarResult.ActionPerformed) {
+                                    screenModel.setMangaHidden(affectedIds, !hide)
+                                }
+                            }
+                        }
                     },
                 )
             },
@@ -727,10 +755,21 @@ internal fun LibraryModeTitleContent(
     onDismissDropdown: () -> Unit,
     libraryMode: LibraryViewMode,
     onModeSelected: (LibraryViewMode) -> Unit,
+    showHiddenManga: Boolean = false,
+    onLongClickTitle: (() -> Unit)? = null,
 ) {
+    val haptic = LocalHapticFeedback.current
     val pillAlpha = if (isSystemInDarkTheme()) 0.12f else 0.08f
     Row(
-        modifier = Modifier.clickable { onToggleDropdown() },
+        modifier = Modifier.combinedClickable(
+            onClick = { onToggleDropdown() },
+            onLongClick = onLongClickTitle?.let { onLongClick ->
+                {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongClick()
+                }
+            },
+        ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -747,6 +786,15 @@ internal fun LibraryModeTitleContent(
                     text = "${title.numberOfManga}",
                     color = MaterialTheme.colorScheme.onBackground.copy(alpha = pillAlpha),
                     fontSize = 14.sp,
+                )
+            }
+            if (showHiddenManga) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Outlined.VisibilityOff,
+                    contentDescription = stringResource(MR.strings.library_showing_hidden),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }

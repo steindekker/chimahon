@@ -217,6 +217,8 @@ fun MangaScreen(
     onExportMokuro: ((ChapterList.Item) -> Unit)? = null,
     onClickMangaStats: (() -> Unit)?,
     // KMK <--
+    isHidden: Boolean = false,
+    onToggleHiddenClicked: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val onCopyTagToClipboard: (tag: String) -> Unit = {
@@ -292,6 +294,8 @@ fun MangaScreen(
             onExportMokuro = onExportMokuro,
             onClickMangaStats = onClickMangaStats,
             // KMK <--
+            isHidden = isHidden,
+            onToggleHiddenClicked = onToggleHiddenClicked,
         )
     } else {
         MangaScreenLargeImpl(
@@ -360,6 +364,8 @@ fun MangaScreen(
             onExportMokuro = onExportMokuro,
             onClickMangaStats = onClickMangaStats,
             // KMK <--
+            isHidden = isHidden,
+            onToggleHiddenClicked = onToggleHiddenClicked,
         )
     }
 }
@@ -445,6 +451,8 @@ private fun MangaScreenSmallImpl(
     onExportMokuro: ((ChapterList.Item) -> Unit)? = null,
     onClickMangaStats: (() -> Unit)?,
     // KMK <--
+    isHidden: Boolean = false,
+    onToggleHiddenClicked: (() -> Unit)? = null,
 ) {
     val chapterListState = rememberLazyListState()
 
@@ -510,6 +518,8 @@ private fun MangaScreenSmallImpl(
                 onClickShare = onShareClicked,
                 onClickDownload = onDownloadActionClicked,
                 onClickEditCategory = onEditCategoryClicked,
+                isHidden = isHidden,
+                onClickToggleHidden = onToggleHiddenClicked,
                 onClickRefresh = onRefresh,
                 onClickMigrate = onMigrateClicked,
                 onClickEditNotes = onEditNotesClicked,
@@ -921,6 +931,8 @@ private fun MangaScreenLargeImpl(
     onExportMokuro: ((ChapterList.Item) -> Unit)? = null,
     onClickMangaStats: (() -> Unit)?,
     // KMK <--
+    isHidden: Boolean = false,
+    onToggleHiddenClicked: (() -> Unit)? = null,
 ) {
     val layoutDirection = LocalLayoutDirection.current
     val density = LocalDensity.current
@@ -977,6 +989,8 @@ private fun MangaScreenLargeImpl(
                 onClickShare = onShareClicked,
                 onClickDownload = onDownloadActionClicked,
                 onClickEditCategory = onEditCategoryClicked,
+                isHidden = isHidden,
+                onClickToggleHidden = onToggleHiddenClicked,
                 onClickRefresh = onRefresh,
                 onClickMigrate = onMigrateClicked,
                 onClickEditNotes = onEditNotesClicked,

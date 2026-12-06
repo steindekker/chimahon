@@ -45,6 +45,8 @@ fun MangaToolbar(
     onClickShare: (() -> Unit)?,
     onClickDownload: ((DownloadAction) -> Unit)?,
     onClickEditCategory: (() -> Unit)?,
+    isHidden: Boolean = false,
+    onClickToggleHidden: (() -> Unit)? = null,
     onClickRefresh: () -> Unit,
     onClickMigrate: (() -> Unit)?,
     onClickEditNotes: () -> Unit,
@@ -169,6 +171,16 @@ fun MangaToolbar(
                             AppBar.OverflowAction(
                                 title = stringResource(MR.strings.action_edit_categories),
                                 onClick = onClickEditCategory,
+                            ),
+                        )
+                    }
+                    if (onClickToggleHidden != null) {
+                        add(
+                            AppBar.OverflowAction(
+                                title = stringResource(
+                                    if (isHidden) MR.strings.action_unhide else MR.strings.action_hide,
+                                ),
+                                onClick = onClickToggleHidden,
                             ),
                         )
                     }

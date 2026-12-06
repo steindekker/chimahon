@@ -16,6 +16,7 @@ import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.library.LibraryUpdateJob
+import eu.kanade.tachiyomi.ui.library.hidden.HiddenMangaManager
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.util.lang.toLocalDate
 import exh.source.EH_SOURCE_ID
@@ -73,6 +74,7 @@ class UpdatesScreenModel(
     // SY -->
     readerPreferences: ReaderPreferences = Injekt.get(),
     // SY <--
+    private val hiddenMangaManager: HiddenMangaManager = Injekt.get(),
 ) : StateScreenModel<UpdatesScreenModel.State>(State()) {
 
     private val _events: Channel<Event> = Channel(Int.MAX_VALUE)
@@ -112,8 +114,20 @@ class UpdatesScreenModel(
                 getUpdatesItemPreferenceFlow().distinctUntilChanged { old, new ->
                     old.filterDownloaded == new.filterDownloaded
                 },
-            ) { updates, _, _, itemPreferences ->
+                combine(
+                    hiddenMangaManager.hiddenMangaIds,
+                    hiddenMangaManager.showHidden,
+                    ::Pair,
+                ),
+            ) { updates, _, _, itemPreferences, (hiddenIds, showHidden) ->
                 updates
+                    .let { list ->
+                        if (showHidden || hiddenIds.isEmpty()) {
+                            list
+                        } else {
+                            list.filter { HiddenMangaManager.isVisible(it.mangaId, hiddenIds, showHidden) }
+                        }
+                    }
                     .toUpdateItems()
                     .applyFilters(itemPreferences)
                     .toPersistentList()
