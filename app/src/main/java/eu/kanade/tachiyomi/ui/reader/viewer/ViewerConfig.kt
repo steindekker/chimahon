@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.reader.viewer
 
+import chimahon.upscaler.UpscalerModel
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -22,6 +23,8 @@ abstract class ViewerConfig(readerPreferences: ReaderPreferences, private val sc
     var longTapEnabled = true
     var doubleTapAnimDuration = 500
     var eInkMode = readerPreferences.eInkMode().get()
+        private set
+    var upscalerModel = readerPreferences.imageUpscalerModel().get()
         private set
     var volumeKeysEnabled = false
     var volumeKeysInverted = false
@@ -62,6 +65,12 @@ abstract class ViewerConfig(readerPreferences: ReaderPreferences, private val sc
                     eInkModeChangedListener?.invoke(it)
                     imagePropertyChangedListener?.invoke()
                 },
+            )
+
+        readerPreferences.imageUpscalerModel()
+            .register(
+                { upscalerModel = it },
+                { imagePropertyChangedListener?.invoke() },
             )
 
         readerPreferences.readWithVolumeKeys()

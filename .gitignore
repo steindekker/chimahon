@@ -40,3 +40,4 @@ AGENTS.md
 *.patch
 /docs
 /tools
+/chimahon-upscaler/.ncnn/

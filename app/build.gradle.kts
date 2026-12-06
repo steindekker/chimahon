@@ -286,6 +286,7 @@ kotlin {
 
 dependencies {
     implementation(projects.chimahon)
+    implementation(projects.chimahonUpscaler)
 
     if (hasLocalOcr) {
         implementation(project(":chimahon-local-ocr"))

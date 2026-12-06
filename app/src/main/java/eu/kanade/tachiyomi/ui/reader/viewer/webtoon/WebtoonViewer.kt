@@ -18,7 +18,10 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.WebtoonLayoutManager
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
+import chimahon.upscaler.MangaUpscaler
+import chimahon.upscaler.UpscalerModel
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import eu.kanade.tachiyomi.ui.reader.model.ChapterTransition
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
@@ -30,10 +33,15 @@ import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrPageRegion
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
@@ -156,6 +164,7 @@ class WebtoonViewer(
         recycler.useConfirmedSingleTap = isContinuous
         recycler.layoutManager = layoutManager
         recycler.adapter = adapter
+        scope.launch { MangaUpscaler.warmUp(activity, config.upscalerModel) }
         scope.launch {
             activity.viewModel.webtoonOcrUpdates.collectLatest { (chapterId, index) ->
                 for (childIndex in 0 until recycler.childCount) {
@@ -166,6 +175,10 @@ class WebtoonViewer(
         }
         recycler.addOnScrollListener(
             object : RecyclerView.OnScrollListener() {
+                override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                    MangaUpscaler.setUiBusy(newState != RecyclerView.SCROLL_STATE_IDLE)
+                }
+
                 override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
                     onScrolled()
 
@@ -368,8 +381,12 @@ class WebtoonViewer(
      */
     override fun destroy() {
         super.destroy()
+        preloadUpscaleJob?.cancel()
+        MangaUpscaler.setUiBusy(false)
         scope.cancel()
     }
+
+    private var preloadUpscaleJob: Job? = null
 
     /**
      * Called from the RecyclerView listener when a [page] is marked as active. It notifies the
@@ -389,6 +406,46 @@ class WebtoonViewer(
             if (transitionChapter != null) {
                 logcat { "Requesting to preload chapter ${transitionChapter.chapter.chapter_number}" }
                 activity.requestPreloadChapter(transitionChapter)
+            }
+        }
+
+        scheduleUpscalePreload(pages, page.index)
+    }
+
+    private fun scheduleUpscalePreload(pages: List<ReaderPage>, currentIndex: Int) {
+        preloadUpscaleJob?.cancel()
+        val model = config.upscalerModel
+        if (model == UpscalerModel.OFF) return
+        preloadUpscaleJob = scope.launch {
+            // Wait briefly for scroll to settle and visible strips to upscale first
+            delay(350)
+            for (offset in 1..5) {
+                val nextPage = pages.getOrNull(currentIndex + offset) ?: continue
+                val key = "${nextPage.chapter.chapter.id}_${nextPage.index}"
+                if (MangaUpscaler.isCached(activity, model, key)) continue
+                try {
+                    if (nextPage.stream == null) {
+                        val loader = nextPage.chapter.pageLoader
+                        if (loader != null) {
+                            withIOContext { loader.loadPage(nextPage) }
+                            withTimeoutOrNull(5000) {
+                                nextPage.statusFlow.first { it == Page.State.Ready || it is Page.State.Error }
+                            }
+                        }
+                    }
+                    val streamFn = nextPage.stream ?: continue
+                    val bytes = withIOContext {
+                        streamFn().use { it.readBytes() }
+                    }
+                    MangaUpscaler.upscaleEncodedImage(
+                        context = activity,
+                        inputBytes = bytes,
+                        model = model,
+                        cacheKey = key,
+                    )
+                } catch (_: Throwable) {
+                    // Best-effort preload; ignore cancellations or IO errors
+                }
             }
         }
     }

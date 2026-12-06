@@ -12,6 +12,8 @@ import androidx.annotation.ColorInt
 import androidx.core.view.isVisible
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
+import chimahon.upscaler.MangaUpscaler
+import chimahon.upscaler.UpscalerModel
 import eu.kanade.presentation.util.formattedMessage
 import eu.kanade.tachiyomi.databinding.ReaderErrorBinding
 import eu.kanade.tachiyomi.data.panel.PanelModelDownloader
@@ -89,6 +91,7 @@ class PagerPageHolder(
      */
     private var loadJob: Job? = null
     private var ocrLoadJob: Job? = null
+    private var upscaleJob: Job? = null
 
     // Dimensions recorded at merge-time so the OCR mapper can compute offsets correctly.
     // Only valid when extraPage != null and the merge succeeded (not fullPage / isolatedPage).
@@ -155,6 +158,8 @@ class PagerPageHolder(
         clearOcr()
         panelDetectionJob?.cancel()
         panelDetectionJob = null
+        upscaleJob?.cancel()
+        upscaleJob = null
     }
 
     private fun initProgressIndicator() {
@@ -246,11 +251,15 @@ class PagerPageHolder(
 
         panelDetectionJob?.cancel()
         panelDetectionGeneration++
+        upscaleJob?.cancel()
+        upscaleJob = null
 
         val streamFn = page.stream ?: return
         val streamFn2 = extraPage?.stream
 
         try {
+            val upscalerModel = viewer.config.upscalerModel
+            var needsBackgroundUpscale = false
             val loadResult = withIOContext {
                 streamFn().buffered(16).use { source ->
                     // SY -->
@@ -262,11 +271,22 @@ class PagerPageHolder(
                     }.use { source2 ->
                         val original = Buffer().readFrom(source)
                         ocrOriginalIsWide = ImageUtil.isWideImage(original)
-                        val itemSource = if (viewer.config.dualPageSplit) {
-                            process(item.first, original)
+                        val key1 = "${page.chapter.chapter.id}_${page.index}"
+                        val key2 = extraPage?.let { "${it.chapter.chapter.id}_${it.index}" }
+                        val (itemSource, pendingUpscale) = if (viewer.config.dualPageSplit) {
+                            val processed = process(item.first, original)
+                            tryCachedUpscale(processed, upscalerModel, "${key1}_split")
                         } else {
-                            mergePages(original, source2?.let { Buffer().readFrom(it) })
+                            val (src1, pending1) = tryCachedUpscale(original, upscalerModel, key1)
+                            val buf2 = source2?.let { Buffer().readFrom(it) }
+                            val (src2, pending2) = if (buf2 != null) {
+                                tryCachedUpscale(buf2, upscalerModel, key2)
+                            } else {
+                                null to false
+                            }
+                            mergePages(src1, src2) to (pending1 || pending2)
                         }
+                        needsBackgroundUpscale = pendingUpscale
                         // SY <--
                         val isAnimated = ImageUtil.isAnimatedAndSupported(itemSource)
                         val background = if (!isAnimated && viewer.config.automaticBackground) {
@@ -290,29 +310,33 @@ class PagerPageHolder(
                     }
                 }
             }
+            val imageConfig = Config(
+                zoomDuration = viewer.config.doubleTapAnimDuration,
+                minimumScaleType = viewer.config.imageScaleType,
+                cropBorders = viewer.config.imageCropBorders,
+                zoomStartPosition = viewer.config.imageZoomType,
+                landscapeZoom = viewer.config.landscapeZoom,
+                // KMK -->
+                disableZoomIn = viewer.config.disableZoomIn,
+                doubleTapZoom = viewer.config.doubleTapZoom,
+                landscapeZoomScaleType = viewer.config.landscapeZoomScaleType,
+                // KMK <--
+                eInkMode = viewer.config.eInkMode,
+            )
             withUIContext {
                 setImage(
                     loadResult.source,
                     loadResult.isAnimated,
-                    Config(
-                        zoomDuration = viewer.config.doubleTapAnimDuration,
-                        minimumScaleType = viewer.config.imageScaleType,
-                        cropBorders = viewer.config.imageCropBorders,
-                        zoomStartPosition = viewer.config.imageZoomType,
-                        landscapeZoom = viewer.config.landscapeZoom,
-                        // KMK -->
-                        disableZoomIn = viewer.config.disableZoomIn,
-                        doubleTapZoom = viewer.config.doubleTapZoom,
-                        landscapeZoomScaleType = viewer.config.landscapeZoomScaleType,
-                        // KMK <--
-                        eInkMode = viewer.config.eInkMode,
-                    ),
+                    imageConfig,
                 )
                 if (!loadResult.isAnimated) {
                     pageBackground = loadResult.background
                 }
                 removeErrorLayout()
                 maybeStartPanelDetection(loadResult)
+                if (needsBackgroundUpscale && !loadResult.isAnimated && upscalerModel != UpscalerModel.OFF) {
+                    startBackgroundUpscale(streamFn, streamFn2, upscalerModel, imageConfig)
+                }
             }
         } catch (e: Throwable) {
             logcat(LogPriority.ERROR, e)
@@ -320,6 +344,130 @@ class PagerPageHolder(
                 setError(e)
             }
         }
+    }
+
+    private fun tryCachedUpscale(
+        source: BufferedSource,
+        model: UpscalerModel,
+        cacheKey: String?,
+    ): Pair<BufferedSource, Boolean> {
+        if (model == UpscalerModel.OFF || ImageUtil.isAnimatedAndSupported(source)) {
+            return source to false
+        }
+        val cached = if (cacheKey != null) {
+            MangaUpscaler.getCachedUpscaledImage(context, model = model, cacheKey = cacheKey)
+        } else {
+            MangaUpscaler.getCachedUpscaledImage(context, inputBytes = source.peek().readByteArray(), model = model)
+        }
+        return if (cached != null) {
+            Buffer().write(cached) to false
+        } else {
+            source to true
+        }
+    }
+
+    private fun startBackgroundUpscale(
+        streamFn: () -> java.io.InputStream,
+        streamFn2: (() -> java.io.InputStream)?,
+        model: UpscalerModel,
+        imageConfig: Config,
+    ) {
+        upscaleJob?.cancel()
+        upscaleJob = scope.launch {
+            try {
+                // Short debounce so fast page-flipping cancels before touching the GPU
+                delay(180)
+                val key1 = "${page.chapter.chapter.id}_${page.index}"
+                val key2 = extraPage?.let { "${it.chapter.chapter.id}_${it.index}" }
+
+                // Fast zero-JPEG-roundtrip path for single non-split pages
+                if (extraPage == null && !viewer.config.dualPageSplit) {
+                    val inputBytes = withIOContext {
+                        streamFn().use { it.readBytes() }
+                    }
+                    val bmp = MangaUpscaler.upscaleToBitmap(
+                        context = context,
+                        inputBytes = inputBytes,
+                        model = model,
+                        cacheKey = key1,
+                    ) ?: return@launch
+                    if (viewer.config.upscalerModel != model) {
+                        bmp.recycle()
+                        return@launch
+                    }
+                    if (bmp.width <= 4096 && bmp.height <= 4096) {
+                        swapUpscaledBitmap(bmp, imageConfig)
+                        return@launch
+                    } else {
+                        bmp.recycle()
+                    }
+                }
+
+                val upscaledSource = withIOContext {
+                    streamFn().buffered(16).use { source ->
+                        if (extraPage != null) {
+                            streamFn2?.invoke()?.buffered(16)
+                        } else {
+                            null
+                        }.use { source2 ->
+                            val original = Buffer().readFrom(source)
+                            if (viewer.config.dualPageSplit) {
+                                upscaleIfNeeded(process(item.first, original), model, "${key1}_split")
+                            } else {
+                                val src1 = upscaleIfNeeded(original, model, key1)
+                                val src2 = source2?.let { upscaleIfNeeded(Buffer().readFrom(it), model, key2) }
+                                if (src1 === original && src2 == null) {
+                                    null
+                                } else {
+                                    mergePages(src1, src2)
+                                }
+                            }
+                        }
+                    }
+                } ?: return@launch
+                if (viewer.config.upscalerModel != model) return@launch
+                val upscaledBitmap = withIOContext {
+                    val bytes = upscaledSource.peek().readByteArray()
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                    if (bounds.outWidth in 1..4096 && bounds.outHeight in 1..4096) {
+                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    } else {
+                        null
+                    }
+                }
+                if (viewer.config.upscalerModel != model) {
+                    upscaledBitmap?.recycle()
+                    return@launch
+                }
+                if (upscaledBitmap != null) {
+                    swapUpscaledBitmap(upscaledBitmap, imageConfig)
+                } else {
+                    setImage(upscaledSource, false, imageConfig)
+                }
+            } catch (_: CancellationException) {
+                // Page detached or settings changed
+            } catch (e: Throwable) {
+                logcat(LogPriority.WARN, e) { "Background upscale failed" }
+            }
+        }
+    }
+
+    private suspend fun upscaleIfNeeded(
+        source: BufferedSource,
+        model: UpscalerModel,
+        cacheKey: String?,
+    ): BufferedSource {
+        if (model == UpscalerModel.OFF) return source
+        if (ImageUtil.isAnimatedAndSupported(source)) return source
+        val inputBytes = source.peek().readByteArray()
+        val upscaled = MangaUpscaler.upscaleEncodedImage(
+            context = context,
+            inputBytes = inputBytes,
+            model = model,
+            cacheKey = cacheKey,
+        ) ?: return source
+        return Buffer().write(upscaled)
     }
 
     private fun maybeStartPanelDetection(loadResult: LoadResult) {

@@ -15,8 +15,11 @@ import androidx.core.view.isVisible
 import androidx.viewpager.widget.ViewPager
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
+import chimahon.upscaler.MangaUpscaler
+import chimahon.upscaler.UpscalerModel
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.download.DownloadManager
+import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.ui.reader.ReaderActivity
 import eu.kanade.tachiyomi.ui.reader.model.ChapterTransition
 import eu.kanade.tachiyomi.ui.reader.model.InsertPage
@@ -27,9 +30,15 @@ import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrPageRegion
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import logcat.LogPriority
+import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.injectLazy
 import kotlin.math.min
@@ -48,6 +57,8 @@ abstract class PagerViewer(
     val downloadManager: DownloadManager by injectLazy()
 
     val scope = MainScope()
+
+    private var preloadUpscaleJob: Job? = null
 
     var onShowOcrPopup: (
         (
@@ -140,10 +151,12 @@ abstract class PagerViewer(
 
         override fun onPageScrollStateChanged(state: Int) {
             isIdle = state == ViewPager.SCROLL_STATE_IDLE
+            MangaUpscaler.setUiBusy(!isIdle)
         }
     }
 
     init {
+        scope.launch { MangaUpscaler.warmUp(activity, config.upscalerModel) }
         pager.isVisible = false // Don't layout the pager yet
         pager.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         pager.isFocusable = false
@@ -238,6 +251,8 @@ abstract class PagerViewer(
 
     override fun destroy() {
         super.destroy()
+        preloadUpscaleJob?.cancel()
+        MangaUpscaler.setUiBusy(false)
         scope.cancel()
     }
 
@@ -332,6 +347,46 @@ abstract class PagerViewer(
         if (inPreloadRange && allowPreload && page.chapter == adapter.currentChapter) {
             logcat { "Request preload next chapter because we're at page ${page.number} of ${pages.size}" }
             adapter.nextTransition?.to?.let(activity::requestPreloadChapter)
+        }
+
+        scheduleUpscalePreload(pages, page.index)
+    }
+
+    private fun scheduleUpscalePreload(pages: List<ReaderPage>, currentIndex: Int) {
+        preloadUpscaleJob?.cancel()
+        val model = config.upscalerModel
+        if (model == UpscalerModel.OFF) return
+        preloadUpscaleJob = scope.launch {
+            // Wait for swipe to settle and current page to finish first
+            delay(300)
+            for (offset in 1..3) {
+                val nextPage = pages.getOrNull(currentIndex + offset) ?: continue
+                val key = "${nextPage.chapter.chapter.id}_${nextPage.index}"
+                if (MangaUpscaler.isCached(activity, model, key)) continue
+                try {
+                    if (nextPage.stream == null) {
+                        val loader = nextPage.chapter.pageLoader
+                        if (loader != null) {
+                            withIOContext { loader.loadPage(nextPage) }
+                            withTimeoutOrNull(5000) {
+                                nextPage.statusFlow.first { it == Page.State.Ready || it is Page.State.Error }
+                            }
+                        }
+                    }
+                    val streamFn = nextPage.stream ?: continue
+                    val bytes = withIOContext {
+                        streamFn().use { it.readBytes() }
+                    }
+                    MangaUpscaler.upscaleEncodedImage(
+                        context = activity,
+                        inputBytes = bytes,
+                        model = model,
+                        cacheKey = key,
+                    )
+                } catch (_: Throwable) {
+                    // Best-effort preload; ignore cancellations or IO errors
+                }
+            }
         }
     }
 

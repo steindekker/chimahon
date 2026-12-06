@@ -10,6 +10,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import chimahon.upscaler.UpscalerModel
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderBottomButton
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
@@ -150,6 +151,15 @@ object SettingsReaderScreen : SearchableSettings {
                         3 to stringResource(MR.strings.automatic_background),
                     ),
                     title = stringResource(MR.strings.pref_reader_theme),
+                ),
+                Preference.PreferenceItem.ListPreference(
+                    preference = readerPreferences.imageUpscalerModel(),
+                    entries = persistentMapOf(
+                        UpscalerModel.OFF to stringResource(MR.strings.pref_image_upscaler_off),
+                        UpscalerModel.REALCUGAN_PRO_2X to stringResource(MR.strings.pref_image_upscaler_realcugan),
+                        UpscalerModel.REALESRGAN_ANIME_2X to stringResource(MR.strings.pref_image_upscaler_realesrgan),
+                    ),
+                    title = stringResource(MR.strings.pref_image_upscaler),
                 ),
                 Preference.PreferenceItem.SwitchPreference(
                     preference = fullscreenPref,

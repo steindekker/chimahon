@@ -6,6 +6,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import chimahon.upscaler.UpscalerModel
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderSettingsScreenModel
 import eu.kanade.tachiyomi.util.system.hasDisplayCutout
@@ -31,9 +32,16 @@ private val flashColors = listOf(
     MR.strings.pref_flash_style_white_black to ReaderPreferences.FlashColor.WHITE_BLACK,
 )
 
+private val upscalerModels = listOf(
+    MR.strings.pref_image_upscaler_off to UpscalerModel.OFF,
+    MR.strings.pref_image_upscaler_realcugan to UpscalerModel.REALCUGAN_PRO_2X,
+    MR.strings.pref_image_upscaler_realesrgan to UpscalerModel.REALESRGAN_ANIME_2X,
+)
+
 @Composable
 internal fun GeneralPage(screenModel: ReaderSettingsScreenModel) {
     val readerTheme by screenModel.preferences.readerTheme().collectAsState()
+    val upscalerModel by screenModel.preferences.imageUpscalerModel().collectAsState()
 
     val flashPageState by screenModel.preferences.flashOnPageChange().collectAsState()
 
@@ -54,6 +62,16 @@ internal fun GeneralPage(screenModel: ReaderSettingsScreenModel) {
             FilterChip(
                 selected = readerTheme == value,
                 onClick = { screenModel.preferences.readerTheme().set(value) },
+                label = { Text(stringResource(labelRes)) },
+            )
+        }
+    }
+
+    SettingsChipRow(MR.strings.pref_image_upscaler) {
+        upscalerModels.map { (labelRes, model) ->
+            FilterChip(
+                selected = upscalerModel == model,
+                onClick = { screenModel.preferences.imageUpscalerModel().set(model) },
                 label = { Text(stringResource(labelRes)) },
             )
         }

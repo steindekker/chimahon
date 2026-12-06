@@ -89,6 +89,7 @@ include(":source-api")
 
 
 include(":source-local")
+include(":chimahon-upscaler")
 val hasLocalOcr = file("chimahon-local-ocr/build.gradle.kts").exists()
 if (hasLocalOcr) {
     include(":chimahon-local-ocr")

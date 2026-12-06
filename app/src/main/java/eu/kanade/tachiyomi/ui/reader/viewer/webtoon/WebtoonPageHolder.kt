@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.ui.reader.viewer.webtoon
 
 import android.content.res.Resources
+import android.graphics.BitmapFactory
 import android.graphics.RectF
 import android.view.LayoutInflater
 import android.view.ViewGroup
@@ -12,6 +13,8 @@ import androidx.core.view.isVisible
 import androidx.core.view.updateLayoutParams
 import androidx.core.view.updateMargins
 import chimahon.MediaInfo
+import chimahon.upscaler.MangaUpscaler
+import chimahon.upscaler.UpscalerModel
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import eu.kanade.presentation.util.formattedMessage
 import eu.kanade.tachiyomi.databinding.ReaderErrorBinding
@@ -26,6 +29,7 @@ import eu.kanade.tachiyomi.util.system.dpToPx
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -90,6 +94,7 @@ class WebtoonPageHolder(
     private var loadJob: Job? = null
 
     private var ocrLoadJob: Job? = null
+    private var upscaleJob: Job? = null
 
     /**
      * Detected crop rect for the image currently displayed.
@@ -147,6 +152,8 @@ class WebtoonPageHolder(
         loadJob = null
         ocrLoadJob?.cancel()
         ocrLoadJob = null
+        upscaleJob?.cancel()
+        upscaleJob = null
 
         removeErrorLayout()
         frame.clearOcr()
@@ -220,11 +227,31 @@ class WebtoonPageHolder(
         progressIndicator.setProgress(0)
 
         val streamFn = page?.stream ?: return
+        val cacheKey = page?.let { "${it.chapter.chapter.id}_${it.index}" }
+        upscaleJob?.cancel()
+        upscaleJob = null
 
         try {
+            val model = viewer.config.upscalerModel
+            var pendingInputBytes: ByteArray? = null
             val (source, isAnimated, cropRect) = withIOContext {
-                val source = streamFn().use { process(Buffer().readFrom(it)) }
-                val isAnimated = ImageUtil.isAnimatedAndSupported(source)
+                val processed = streamFn().use { process(Buffer().readFrom(it)) }
+                val isAnimated = ImageUtil.isAnimatedAndSupported(processed)
+                val source = if (!isAnimated && model != UpscalerModel.OFF) {
+                    val cached = if (cacheKey != null) {
+                        MangaUpscaler.getCachedUpscaledImage(frame.context, model = model, cacheKey = cacheKey)
+                    } else {
+                        null
+                    }
+                    if (cached != null) {
+                        Buffer().write(cached)
+                    } else {
+                        pendingInputBytes = processed.peek().readByteArray()
+                        processed
+                    }
+                } else {
+                    processed
+                }
 
                 val cropBorders = (viewer.config.imageCropBorders && viewer.isContinuous) ||
                     (viewer.config.continuousCropBorders && !viewer.isContinuous)
@@ -234,21 +261,65 @@ class WebtoonPageHolder(
 
                 Triple(source, isAnimated, cropRect)
             }
+            val imageConfig = ReaderPageImageView.Config(
+                zoomDuration = viewer.config.doubleTapAnimDuration,
+                minimumScaleType = SubsamplingScaleImageView.SCALE_TYPE_FIT_WIDTH,
+                cropBorders =
+                (viewer.config.imageCropBorders && viewer.isContinuous) ||
+                    (viewer.config.continuousCropBorders && !viewer.isContinuous),
+                eInkMode = viewer.config.eInkMode,
+            )
             withUIContext {
                 pageCropRect = cropRect
                 frame.setImage(
                     source,
                     isAnimated,
-                    ReaderPageImageView.Config(
-                        zoomDuration = viewer.config.doubleTapAnimDuration,
-                        minimumScaleType = SubsamplingScaleImageView.SCALE_TYPE_FIT_WIDTH,
-                        cropBorders =
-                        (viewer.config.imageCropBorders && viewer.isContinuous) ||
-                            (viewer.config.continuousCropBorders && !viewer.isContinuous),
-                        eInkMode = viewer.config.eInkMode,
-                    ),
+                    imageConfig,
                 )
                 removeErrorLayout()
+                val bytesToUpscale = pendingInputBytes
+                if (bytesToUpscale != null && !isAnimated && model != UpscalerModel.OFF) {
+                    upscaleJob = scope.launch {
+                        try {
+                            // Debounce so fast scrolling cancels intermediate strips before hitting GPU
+                            delay(250)
+                            val bmp = MangaUpscaler.upscaleToBitmap(
+                                context = frame.context,
+                                inputBytes = bytesToUpscale,
+                                model = model,
+                                cacheKey = cacheKey,
+                            ) ?: return@launch
+                            if (viewer.config.upscalerModel != model) {
+                                bmp.recycle()
+                                return@launch
+                            }
+                            // Wait for active scroll to settle before swapping the image view
+                            while (viewer.recycler.scrollState != androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE) {
+                                delay(50)
+                            }
+                            if (viewer.config.upscalerModel != model) {
+                                bmp.recycle()
+                                return@launch
+                            }
+                            if (bmp.width <= 4096 && bmp.height <= 4096) {
+                                frame.swapUpscaledBitmap(bmp, imageConfig)
+                            } else {
+                                val bytes = withIOContext {
+                                    java.io.ByteArrayOutputStream().use { out ->
+                                        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                                        out.toByteArray()
+                                    }
+                                }
+                                bmp.recycle()
+                                frame.setImage(Buffer().write(bytes), false, imageConfig)
+                            }
+                        } catch (_: CancellationException) {
+                            // Holder recycled or settings changed
+                        } catch (e: Throwable) {
+                            logcat(LogPriority.WARN, e) { "Webtoon background upscale failed" }
+                        }
+                    }
+                }
             }
         } catch (e: Throwable) {
             logcat(LogPriority.ERROR, e)

@@ -190,6 +190,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     @CallSuper
     open fun onImageLoaded() {
+        clearFreezeFrame()
         onImageLoaded?.invoke()
         background = pageBackground
     }
@@ -420,6 +421,8 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
     }
 
+    private var freezeFrameView: AppCompatImageView? = null
+
     fun setImage(source: BufferedSource, isAnimated: Boolean, config: Config) {
         this.config = config
         if (isAnimated) {
@@ -431,7 +434,38 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
     }
 
+    /**
+     * Seamlessly replaces the displayed page with an upscaled [bitmap] without a black
+     * flicker frame, preserving the current view snapshot until the new bitmap is ready.
+     */
+    fun swapUpscaledBitmap(bitmap: android.graphics.Bitmap, config: Config) {
+        val currentSnapshot = captureVisibleBitmap()
+        if (currentSnapshot != null) {
+            val overlay = freezeFrameView ?: AppCompatImageView(context).apply {
+                layoutParams = LayoutParams(MATCH_PARENT, MATCH_PARENT)
+                scaleType = android.widget.ImageView.ScaleType.FIT_XY
+                isClickable = false
+                isFocusable = false
+            }.also {
+                freezeFrameView = it
+                addView(it)
+            }
+            overlay.setImageBitmap(currentSnapshot)
+            overlay.isVisible = true
+            overlay.bringToFront()
+        }
+        setImage(BitmapDrawable(resources, bitmap), config)
+    }
+
+    private fun clearFreezeFrame() {
+        freezeFrameView?.let { overlay ->
+            overlay.setImageDrawable(null)
+            overlay.isVisible = false
+        }
+    }
+
     fun recycle() = pageView?.let {
+        clearFreezeFrame()
         when (it) {
             is SubsamplingScaleImageView -> it.recycle()
             is AppCompatImageView -> it.dispose()
