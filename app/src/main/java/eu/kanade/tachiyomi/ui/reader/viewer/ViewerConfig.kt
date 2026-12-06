@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.reader.viewer
 
+import chimahon.upscaler.MangaUpscaler
 import chimahon.upscaler.UpscalerModel
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import kotlinx.coroutines.CoroutineScope
@@ -69,7 +70,12 @@ abstract class ViewerConfig(readerPreferences: ReaderPreferences, private val sc
 
         readerPreferences.imageUpscalerModel()
             .register(
-                { upscalerModel = it },
+                {
+                    if (upscalerModel != it) {
+                        MangaUpscaler.cancelAllPending()
+                    }
+                    upscalerModel = it
+                },
                 { imagePropertyChangedListener?.invoke() },
             )
 

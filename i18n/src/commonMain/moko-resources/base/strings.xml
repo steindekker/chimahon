@@ -724,6 +724,11 @@
     <string name="pref_image_upscaler_realcugan">Real-CUGAN Pro 2x</string>
     <string name="pref_image_upscaler_realesrgan">Real-ESRGAN Anime 2x</string>
     <string name="pref_image_upscaler_animejanai">AnimeJaNai V3 Sharp 2x</string>
+    <string name="pref_image_upscaler_hoshi_resunet">Hoshi Manga 2x (NPU · Anti-Halftone)</string>
+    <string name="pref_image_upscaler_mangajanai">MangaJaNai 1200p 2x (NPU)</string>
+    <string name="pref_image_upscaler_illustrationjanai">IllustrationJaNai V3 2x (Color / Webtoon)</string>
+    <string name="pref_image_upscaler_mangajanai_span96">MangaJaNai Distilled 2x (SPAN96 HQ)</string>
+    <string name="pref_image_upscaler_mangajanai_span48">MangaJaNai Distilled 2x (SPAN48)</string>
     <string name="pref_skip_read_chapters">Skip chapters marked read</string>
     <string name="pref_skip_filtered_chapters">Skip filtered chapters</string>
     <string name="pref_skip_dupe_chapters">Skip duplicate chapters</string>

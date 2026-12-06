@@ -16,6 +16,7 @@ import androidx.viewpager.widget.ViewPager
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
 import chimahon.upscaler.MangaUpscaler
+import chimahon.upscaler.UpscalePriority
 import chimahon.upscaler.UpscalerModel
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.data.download.DownloadManager
@@ -30,10 +31,12 @@ import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrPageRegion
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
 import eu.kanade.tachiyomi.ui.reader.viewer.ViewerNavigation.NavigationRegion
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -252,7 +255,12 @@ abstract class PagerViewer(
     override fun destroy() {
         super.destroy()
         preloadUpscaleJob?.cancel()
+        preloadUpscaleJob = null
+        pager.children
+            .filterIsInstance<PagerPageHolder>()
+            .forEach { it.cancelUpscale() }
         MangaUpscaler.setUiBusy(false)
+        MangaUpscaler.cancelAllPending(activity.upscalerSessionId)
         scope.cancel()
     }
 
@@ -360,6 +368,7 @@ abstract class PagerViewer(
             // Wait for swipe to settle and current page to finish first
             delay(300)
             for (offset in 1..3) {
+                ensureActive()
                 val nextPage = pages.getOrNull(currentIndex + offset) ?: continue
                 val key = "${nextPage.chapter.chapter.id}_${nextPage.index}"
                 if (MangaUpscaler.isCached(activity, model, key)) continue
@@ -373,18 +382,23 @@ abstract class PagerViewer(
                             }
                         }
                     }
+                    ensureActive()
                     val streamFn = nextPage.stream ?: continue
                     val bytes = withIOContext {
                         streamFn().use { it.readBytes() }
                     }
+                    ensureActive()
                     MangaUpscaler.upscaleEncodedImage(
                         context = activity,
                         inputBytes = bytes,
                         model = model,
                         cacheKey = key,
+                        priority = UpscalePriority.PREFETCH,
                     )
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Throwable) {
-                    // Best-effort preload; ignore cancellations or IO errors
+                    // Best-effort preload; ignore IO errors
                 }
             }
         }

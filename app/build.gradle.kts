@@ -228,12 +228,26 @@ android {
             )
         }
         jniLibs {
+            // Required so Qualcomm Hexagon DSP can dlopen libQnnHtpV81Skel.so from nativeLibraryDir
+            useLegacyPackaging = true
             // LiteRT natives are downloaded at runtime, not bundled in the APK
             excludes += setOf(
                 "**/libLiteRt.so",
                 "**/libLiteRtClGlAccelerator.so",
                 "**/liblitert_jni.so",
+                // Strip unused legacy Qualcomm QNN backends (keep HTP v81 for SM8850 / Fold 8)
+                "**/libQnnDsp*.so",
+                "**/libQnnGpu.so",
+                "**/libQnnHtpV68*.so",
+                "**/libQnnHtpV69*.so",
+                "**/libQnnHtpV73*.so",
+                "**/libQnnHtpV75*.so",
+                "**/libQnnHtpV79*.so",
             )
+            // Strip 83 MB on-device QNN graph compiler when shipping pre-compiled AOT v81 context binaries
+            if (providers.gradleProperty("chimahon.stripQnnPrepare").orNull.toBoolean()) {
+                excludes += "**/libQnnHtpPrepare.so"
+            }
         }
     }
 

@@ -67,6 +67,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
 import chimahon.MediaInfo
+import chimahon.upscaler.MangaUpscaler
 import eu.kanade.tachiyomi.ui.dictionary.OcrSelectionPanel
 import eu.kanade.tachiyomi.ui.dictionary.OcrSelectionPanelState
 import androidx.compose.ui.platform.LocalContext
@@ -360,6 +361,9 @@ class ReaderActivity : BaseActivity() {
     var isScrollingThroughPages = false
         private set
 
+    internal var upscalerSessionId: Long = 0L
+        private set
+
     /**
      * Called when the activity is created. Initializes the presenter and configuration.
      */
@@ -383,6 +387,7 @@ class ReaderActivity : BaseActivity() {
         windowInsetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 
         super.onCreate(savedInstanceState)
+        upscalerSessionId = MangaUpscaler.beginSession()
 
         val shouldWarmOcrResources = viewModel.isOcrEnabled()
         if (shouldWarmOcrResources) {
@@ -709,6 +714,7 @@ class ReaderActivity : BaseActivity() {
                         screenModel = settingsScreenModel,
                         chapters = chapters,
                         onClickChapter = {
+                            MangaUpscaler.cancelAllPending()
                             viewModel.loadNewChapterFromDialog(it)
                             onDismissRequest()
                         },
@@ -1086,10 +1092,16 @@ class ReaderActivity : BaseActivity() {
     override fun onDestroy() {
         super.onDestroy()
         viewModel.state.value.viewer?.destroy()
+        MangaUpscaler.cancelAllPending(upscalerSessionId)
         releaseOcrResources()
         config = null
         menuToggleToast?.cancel()
         readingModeToast?.cancel()
+    }
+
+    override fun onStop() {
+        MangaUpscaler.cancelAllPending(upscalerSessionId)
+        super.onStop()
     }
 
     override fun onPause() {
@@ -1318,6 +1330,7 @@ class ReaderActivity : BaseActivity() {
      * delegated to the presenter.
      */
     override fun finish() {
+        MangaUpscaler.cancelAllPending(upscalerSessionId)
         viewModel.onActivityFinish()
         super.finish()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -2003,6 +2016,7 @@ class ReaderActivity : BaseActivity() {
      * should be automatically shown.
      */
     private fun loadNextChapter() {
+        MangaUpscaler.cancelAllPending()
         lifecycleScope.launch {
             viewModel.loadNextChapter()
             moveToPageIndex(0)
@@ -2014,6 +2028,7 @@ class ReaderActivity : BaseActivity() {
      * should be automatically shown.
      */
     private fun loadPreviousChapter() {
+        MangaUpscaler.cancelAllPending()
         lifecycleScope.launch {
             viewModel.loadPreviousChapter()
             moveToPageIndex(0)

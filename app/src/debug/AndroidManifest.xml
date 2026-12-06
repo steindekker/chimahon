@@ -9,6 +9,11 @@
             android:exported="true"
             android:theme="@style/Theme.Tachiyomi"
             android:label="Lookup Replay" />
+        <activity
+            android:name="eu.kanade.tachiyomi.ui.upscaler.bench.UpscalerBenchActivity"
+            android:exported="true"
+            android:theme="@style/Theme.Tachiyomi"
+            android:label="Upscaler Benchmark" />
     </application>
 
 </manifest>

@@ -160,6 +160,10 @@ tasks.configureEach {
 dependencies {
     implementation(platform(kotlinx.coroutines.bom))
     implementation(kotlinx.coroutines.core)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android-qnn:1.29.0")
+
+    testImplementation(libs.bundles.test)
+    testRuntimeOnly(libs.junit.platform.launcher)
 }
 
 val cleanNative = providers.gradleProperty("chimahon.cleanNative").orNull.toBoolean() ||

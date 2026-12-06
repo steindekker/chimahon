@@ -4,20 +4,32 @@ import android.content.Context
 import android.content.res.AssetManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.Process
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 internal object NativeUpscaler {
     @Volatile
@@ -51,17 +63,67 @@ internal object NativeUpscaler {
         srcBitmap: Bitmap,
         dstBitmap: Bitmap,
         tileSize: Int,
+        expectedGeneration: Long,
+        requestId: Long,
+    ): Boolean
+
+    external fun nativeClassifyPageColor(bitmap: Bitmap): Int
+
+    external fun nativePackQnnTile(
+        srcBitmap: Bitmap,
+        dstDirectBuffer: ByteBuffer,
+        startX: Int,
+        startY: Int,
+        inDim: Int,
+        format: Int,
+    ): Boolean
+
+    external fun nativeUnpackQnnTile(
+        srcDirectBuffer: ByteBuffer,
+        srcOrigBitmap: Bitmap?,
+        dstBitmap: Bitmap,
+        outDim: Int,
+        cropX: Int,
+        cropY: Int,
+        dstX0: Int,
+        dstY0: Int,
+        copyW: Int,
+        copyH: Int,
+        format: Int,
+        preserveTint: Boolean,
+    ): Boolean
+
+    external fun nativeDownscaleMitchellLinear(
+        srcBitmap: Bitmap,
+        dstBitmap: Bitmap,
     ): Boolean
 
     external fun nativeSetUiBusy(busy: Boolean)
 
+    external fun nativeSetCancelGeneration(generation: Long)
+
+    external fun nativeCancelRequest(requestId: Long)
+
     external fun nativeDestroy(handle: Long)
+}
+
+enum class UpscalePriority {
+    PREFETCH,
+    VISIBLE,
+}
+
+enum class PageColorClass {
+    BW,
+    TINTED,
+    COLOR,
 }
 
 object MangaUpscaler {
     private const val TAG = "ChimahonUpscaler"
     private const val CACHE_DIR_NAME = "upscaled_pages"
-    private const val MAX_CACHE_BYTES = 160L * 1024L * 1024L // 160 MB LRU cache
+    private const val MAX_CACHE_BYTES = 512L * 1024L * 1024L // 512 MB Hybrid WebP LRU cache
+    private const val MAX_SPREAD_WIDTH = 2600 // Fold 8 unfolded dual-page spread support
+    private const val MAX_INPUT_PIXELS = 9_000_000L
 
     private val upscalerDispatcher = Executors.newSingleThreadExecutor { runnable ->
         Thread({
@@ -70,31 +132,141 @@ object MangaUpscaler {
         }, "chimahon-upscaler").apply { isDaemon = true }
     }.asCoroutineDispatcher()
 
+    private data class ActiveRequest(
+        val id: Long,
+        val isPrefetch: Boolean,
+        val cancelled: AtomicBoolean,
+    )
+
+    private data class UpscaleResult(
+        val bitmap: Bitmap,
+        val colorClass: PageColorClass,
+    )
+
     private val diskCacheScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
     private val nativeHandles = mutableMapOf<UpscalerModel, Long>()
 
+    // Monotonic generation bumped on cancelAllPending()/beginSession() to abort queued & in-flight tiles.
+    private val cancelGeneration = AtomicLong(0L)
+    private val activeSessionId = AtomicLong(0L)
+    private val nextSessionId = AtomicLong(0L)
+    private val nextRequestId = AtomicLong(0L)
+    private val activeRequest = AtomicReference<ActiveRequest?>(null)
+    private val pendingVisibleCount = MutableStateFlow(0)
+
+    @Volatile
+    private var nativeLibraryTouched = false
+
+    @Volatile
+    private var uiBusy = false
+
     /**
-     * Pre-warms the selected Vulkan model in the background so the first page
-     * doesn't pay shader compilation latency.
+     * Starts a new reader upscaling session, immediately cancelling any queued or mid-flight
+     * work left over from a previous session.
      */
-    suspend fun warmUp(context: Context, model: UpscalerModel) {
-        if (model == UpscalerModel.OFF || !NativeUpscaler.isLoaded) return
-        withContext(upscalerDispatcher) {
-            mutex.withLock {
-                ensureLoadedLocked(context.applicationContext, model)
+    fun beginSession(): Long {
+        val sessionId = nextSessionId.incrementAndGet()
+        activeSessionId.set(sessionId)
+        bumpGeneration()
+        return sessionId
+    }
+
+    /**
+     * Cancels all queued and mid-flight upscales/prefetches by bumping the generation counter.
+     * In-flight C++/Vulkan and QNN/NPU tile loops check this counter between every tile and abort
+     * within ~16-50ms.
+     */
+    fun cancelAllPending(sessionId: Long? = null) {
+        if (sessionId != null && activeSessionId.get() != sessionId) {
+            return
+        }
+        bumpGeneration()
+    }
+
+    private fun bumpGeneration() {
+        val gen = cancelGeneration.incrementAndGet()
+        activeRequest.get()?.cancelled?.set(true)
+        if (nativeLibraryTouched && NativeUpscaler.isLoaded) {
+            NativeUpscaler.nativeSetCancelGeneration(gen)
+        }
+    }
+
+    private fun preemptActivePrefetch() {
+        val active = activeRequest.get() ?: return
+        if (active.isPrefetch) {
+            active.cancelled.set(true)
+            if (nativeLibraryTouched && NativeUpscaler.isLoaded) {
+                NativeUpscaler.nativeCancelRequest(active.id)
             }
         }
     }
 
     /**
-     * Signals whether the reader UI is actively scrolling/flinging so Vulkan tile
+     * Pre-warms the selected Vulkan/NPU model in the background so the first page
+     * doesn't pay initialization latency.
+     */
+    suspend fun warmUp(context: Context, model: UpscalerModel) {
+        if (model == UpscalerModel.OFF) return
+        currentCoroutineContext().ensureActive()
+        val expectedGeneration = cancelGeneration.get()
+        withContext(upscalerDispatcher) {
+            currentCoroutineContext().ensureActive()
+            if (cancelGeneration.get() != expectedGeneration) return@withContext
+            if (!NativeUpscaler.isLoaded) return@withContext
+            mutex.withLock {
+                currentCoroutineContext().ensureActive()
+                if (cancelGeneration.get() != expectedGeneration) return@withLock
+                nativeLibraryTouched = true
+                if (model.usesQnnNpu && QnnUpscaler.hasAnyQnnArtifact(context.applicationContext, model)) {
+                    QnnUpscaler.ensureLoadedLocked(context.applicationContext, model)
+                } else if (model.paramAsset.isNotBlank()) {
+                    NativeUpscaler.nativeSetUiBusy(uiBusy)
+                    NativeUpscaler.nativeSetCancelGeneration(cancelGeneration.get())
+                    ensureLoadedLocked(context.applicationContext, model)
+                }
+            }
+        }
+    }
+
+    /**
+     * Signals whether the reader UI is actively scrolling/flinging so Vulkan/NPU tile
      * submission yields cleanly to SurfaceFlinger for smooth 120Hz animations.
      */
     fun setUiBusy(busy: Boolean) {
-        if (NativeUpscaler.isLoaded) {
+        uiBusy = busy
+        QnnUpscaler.isUiBusy = busy
+        if (nativeLibraryTouched && NativeUpscaler.isLoaded) {
             NativeUpscaler.nativeSetUiBusy(busy)
         }
+    }
+
+    /**
+     * High-quality C++/NEON linear-light Mitchell-Netravali (B=1/3, C=1/3) downscaler for
+     * crisp, moire-free Fold 8 OLED base-view fit. Returns null if native downscaling fails
+     * or dimensions are invalid.
+     */
+    fun downscaleForDisplay(src: Bitmap, targetWidth: Int, targetHeight: Int): Bitmap? {
+        if (!NativeUpscaler.isLoaded || targetWidth <= 0 || targetHeight <= 0) return null
+        if (src.width == targetWidth && src.height == targetHeight) return null
+        val rgbaSrc = if (src.config == Bitmap.Config.ARGB_8888) {
+            src
+        } else {
+            runCatching { src.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return null
+        }
+        val dst = runCatching {
+            Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
+        }.getOrNull() ?: run {
+            if (rgbaSrc !== src) rgbaSrc.recycle()
+            return null
+        }
+        val ok = NativeUpscaler.nativeDownscaleMitchellLinear(rgbaSrc, dst)
+        if (rgbaSrc !== src) rgbaSrc.recycle()
+        if (!ok) {
+            dst.recycle()
+            return null
+        }
+        return dst
     }
 
     fun getCachedUpscaledImage(
@@ -124,73 +296,112 @@ object MangaUpscaler {
 
     /**
      * Upscales directly to a [Bitmap] for immediate zero-roundtrip display on-screen,
-     * while persisting the JPEG disk cache asynchronously in the background.
+     * while persisting the hybrid WebP disk cache asynchronously in the background.
      */
     suspend fun upscaleToBitmap(
         context: Context,
         inputBytes: ByteArray,
         model: UpscalerModel,
-        maxInputWidth: Int = 1600,
+        maxInputWidth: Int = 1800,
         cacheKey: String? = null,
+        priority: UpscalePriority = UpscalePriority.VISIBLE,
     ): Bitmap? {
-        if (model == UpscalerModel.OFF || !NativeUpscaler.isLoaded) return null
+        if (model == UpscalerModel.OFF) return null
+        currentCoroutineContext().ensureActive()
+        val expectedGeneration = cancelGeneration.get()
 
         val cacheFile = getCacheFile(context, model, inputBytes, cacheKey)
         if (cacheFile != null && cacheFile.isFile && cacheFile.length() > 0L) {
             cacheFile.setLastModified(System.currentTimeMillis())
             return withContext(Dispatchers.IO) {
+                currentCoroutineContext().ensureActive()
                 runCatching { BitmapFactory.decodeFile(cacheFile.absolutePath) }.getOrNull()
             }
         }
 
-        return withContext(upscalerDispatcher) {
-            if (cacheFile != null && cacheFile.isFile && cacheFile.length() > 0L) {
-                cacheFile.setLastModified(System.currentTimeMillis())
-                return@withContext runCatching { BitmapFactory.decodeFile(cacheFile.absolutePath) }.getOrNull()
-            }
+        if (priority == UpscalePriority.PREFETCH && pendingVisibleCount.value > 0) {
+            pendingVisibleCount.first { it == 0 }
+            currentCoroutineContext().ensureActive()
+            if (cancelGeneration.get() != expectedGeneration) return null
+        }
 
-            val dstBitmap = runUpscaleNative(context, inputBytes, model, maxInputWidth) ?: return@withContext null
+        val isVisible = priority == UpscalePriority.VISIBLE
+        if (isVisible) {
+            pendingVisibleCount.update { it + 1 }
+            preemptActivePrefetch()
+        }
 
-            if (cacheFile != null) {
-                val copyForDisk = runCatching { dstBitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
-                if (copyForDisk != null) {
-                    diskCacheScope.launch {
-                        try {
-                            val encoded = ByteArrayOutputStream().use { out ->
-                                copyForDisk.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                                out.toByteArray()
+        return try {
+            withContext(upscalerDispatcher) {
+                currentCoroutineContext().ensureActive()
+                if (cancelGeneration.get() != expectedGeneration) return@withContext null
+                if (!isVisible && pendingVisibleCount.value > 0) return@withContext null
+
+                if (cacheFile != null && cacheFile.isFile && cacheFile.length() > 0L) {
+                    cacheFile.setLastModified(System.currentTimeMillis())
+                    return@withContext runCatching { BitmapFactory.decodeFile(cacheFile.absolutePath) }.getOrNull()
+                }
+
+                val result = runUpscaleNative(
+                    context = context,
+                    inputBytes = inputBytes,
+                    model = model,
+                    maxInputWidth = maxInputWidth,
+                    expectedGeneration = expectedGeneration,
+                    priority = priority,
+                ) ?: return@withContext null
+
+                val dstBitmap = result.bitmap
+                if (!currentCoroutineContext().isActive || cancelGeneration.get() != expectedGeneration) {
+                    dstBitmap.recycle()
+                    return@withContext null
+                }
+
+                if (cacheFile != null) {
+                    val copyForDisk = runCatching { dstBitmap.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                    if (copyForDisk != null) {
+                        val colorClass = result.colorClass
+                        diskCacheScope.launch {
+                            try {
+                                val encoded = encodeHybridWebp(copyForDisk, colorClass)
+                                cacheFile.parentFile?.mkdirs()
+                                val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
+                                tmp.writeBytes(encoded)
+                                tmp.renameTo(cacheFile)
+                                trimCacheIfNeeded(cacheFile.parentFile!!)
+                            } catch (_: Throwable) {
+                                // Best-effort disk cache
+                            } finally {
+                                copyForDisk.recycle()
                             }
-                            cacheFile.parentFile?.mkdirs()
-                            val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
-                            tmp.writeBytes(encoded)
-                            tmp.renameTo(cacheFile)
-                            trimCacheIfNeeded(cacheFile.parentFile!!)
-                        } catch (_: Throwable) {
-                            // Best-effort disk cache
-                        } finally {
-                            copyForDisk.recycle()
                         }
                     }
                 }
-            }
 
-            dstBitmap
+                dstBitmap
+            }
+        } finally {
+            if (isVisible) {
+                pendingVisibleCount.update { (it - 1).coerceAtLeast(0) }
+            }
         }
     }
 
     /**
-     * Upscales encoded image bytes if [model] is enabled and the image's width is at most
-     * [maxInputWidth] (skipping already-HD scans). Returns the upscaled JPEG bytes,
-     * or null if upscaling was skipped or failed.
+     * Upscales encoded image bytes if [model] is enabled and returns hybrid WebP bytes
+     * (WEBP_LOSSLESS for B&W/Tinted, WEBP_LOSSY Q95 for Color/Webtoon).
      */
     suspend fun upscaleEncodedImage(
         context: Context,
         inputBytes: ByteArray,
         model: UpscalerModel,
-        maxInputWidth: Int = 1600,
+        maxInputWidth: Int = 1800,
         cacheKey: String? = null,
+        priority: UpscalePriority = UpscalePriority.VISIBLE,
     ): ByteArray? {
-        if (model == UpscalerModel.OFF || !NativeUpscaler.isLoaded) return null
+        if (model == UpscalerModel.OFF) return null
+        currentCoroutineContext().ensureActive()
+        val expectedGeneration = cancelGeneration.get()
 
         val cacheFile = getCacheFile(context, model, inputBytes, cacheKey)
         if (cacheFile != null && cacheFile.isFile && cacheFile.length() > 0L) {
@@ -198,34 +409,91 @@ object MangaUpscaler {
             return runCatching { cacheFile.readBytes() }.getOrNull()
         }
 
-        return withContext(upscalerDispatcher) {
-            if (cacheFile != null && cacheFile.isFile && cacheFile.length() > 0L) {
-                cacheFile.setLastModified(System.currentTimeMillis())
-                return@withContext runCatching { cacheFile.readBytes() }.getOrNull()
-            }
+        if (priority == UpscalePriority.PREFETCH && pendingVisibleCount.value > 0) {
+            pendingVisibleCount.first { it == 0 }
+            currentCoroutineContext().ensureActive()
+            if (cancelGeneration.get() != expectedGeneration) return null
+        }
 
-            val dstBitmap = runUpscaleNative(context, inputBytes, model, maxInputWidth) ?: return@withContext null
+        val isVisible = priority == UpscalePriority.VISIBLE
+        if (isVisible) {
+            pendingVisibleCount.update { it + 1 }
+            preemptActivePrefetch()
+        }
 
-            val encoded = try {
-                ByteArrayOutputStream().use { out ->
-                    dstBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                    out.toByteArray()
+        return try {
+            withContext(upscalerDispatcher) {
+                currentCoroutineContext().ensureActive()
+                if (cancelGeneration.get() != expectedGeneration) return@withContext null
+                if (!isVisible && pendingVisibleCount.value > 0) return@withContext null
+
+                if (cacheFile != null && cacheFile.isFile && cacheFile.length() > 0L) {
+                    cacheFile.setLastModified(System.currentTimeMillis())
+                    return@withContext runCatching { cacheFile.readBytes() }.getOrNull()
                 }
-            } finally {
-                dstBitmap.recycle()
-            }
 
-            if (cacheFile != null) {
-                runCatching {
-                    cacheFile.parentFile?.mkdirs()
-                    val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
-                    tmp.writeBytes(encoded)
-                    tmp.renameTo(cacheFile)
-                    trimCacheIfNeeded(cacheFile.parentFile!!)
+                val result = runUpscaleNative(
+                    context = context,
+                    inputBytes = inputBytes,
+                    model = model,
+                    maxInputWidth = maxInputWidth,
+                    expectedGeneration = expectedGeneration,
+                    priority = priority,
+                ) ?: return@withContext null
+
+                val dstBitmap = result.bitmap
+                if (!currentCoroutineContext().isActive ||
+                    cancelGeneration.get() != expectedGeneration ||
+                    (!isVisible && pendingVisibleCount.value > 0)
+                ) {
+                    dstBitmap.recycle()
+                    return@withContext null
                 }
-            }
 
-            encoded
+                val encoded = try {
+                    encodeHybridWebp(dstBitmap, result.colorClass)
+                } finally {
+                    dstBitmap.recycle()
+                }
+
+                if (cacheFile != null && cancelGeneration.get() == expectedGeneration) {
+                    runCatching {
+                        cacheFile.parentFile?.mkdirs()
+                        val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
+                        tmp.writeBytes(encoded)
+                        tmp.renameTo(cacheFile)
+                        trimCacheIfNeeded(cacheFile.parentFile!!)
+                    }
+                }
+
+                encoded
+            }
+        } finally {
+            if (isVisible) {
+                pendingVisibleCount.update { (it - 1).coerceAtLeast(0) }
+            }
+        }
+    }
+
+    /**
+     * Encodes an upscaled bitmap using hybrid WebP:
+     * - B&W / Tinted manga: WEBP_LOSSLESS (zero DCT ringing on kanji & screentones)
+     * - Color / Webtoon: WEBP_LOSSY Q95 (smooth gradients, compact, zero 4:2:0 JPEG blocking)
+     */
+    fun encodeHybridWebp(bitmap: Bitmap, colorClass: PageColorClass): ByteArray {
+        return ByteArrayOutputStream().use { out ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (colorClass == PageColorClass.COLOR) {
+                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 95, out)
+                } else {
+                    // For WEBP_LOSSLESS on Android 11+, quality controls encoding speed vs effort (still 100% lossless)
+                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 50, out)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                bitmap.compress(Bitmap.CompressFormat.WEBP, if (colorClass == PageColorClass.COLOR) 95 else 100, out)
+            }
+            out.toByteArray()
         }
     }
 
@@ -234,17 +502,40 @@ object MangaUpscaler {
         inputBytes: ByteArray,
         model: UpscalerModel,
         maxInputWidth: Int,
-    ): Bitmap? {
+        expectedGeneration: Long,
+        priority: UpscalePriority,
+    ): UpscaleResult? {
+        val ctx = currentCoroutineContext()
+        ctx.ensureActive()
+        val isPrefetch = priority == UpscalePriority.PREFETCH
+        val requestCancelled = AtomicBoolean(false)
+
+        fun isAborted(): Boolean {
+            return requestCancelled.get() ||
+                cancelGeneration.get() != expectedGeneration ||
+                !ctx.isActive ||
+                (isPrefetch && pendingVisibleCount.value > 0)
+        }
+
+        if (isAborted()) return null
+
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(inputBytes, 0, inputBytes.size, bounds)
         val width = bounds.outWidth
         val height = bounds.outHeight
-        if (width <= 0 || height <= 0 || width > maxInputWidth) {
+        if (width <= 0 || height <= 0) return null
+
+        // Allow Fold 8 unfolded dual-page spreads (landscape wide images) up to MAX_SPREAD_WIDTH
+        val effectiveMaxWidth = if (width > height) maxOf(maxInputWidth, MAX_SPREAD_WIDTH) else maxInputWidth
+        if (width > effectiveMaxWidth) {
             return null
         }
-        if (width.toLong() * height.toLong() > 6_000_000L) {
+        if (width.toLong() * height.toLong() > MAX_INPUT_PIXELS) {
             return null
         }
+
+        ctx.ensureActive()
+        if (isAborted()) return null
 
         val decodeOpts = BitmapFactory.Options().apply {
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -255,6 +546,11 @@ object MangaUpscaler {
             decoded
         } else {
             decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
+        }
+
+        if (isAborted()) {
+            srcBitmap.recycle()
+            return null
         }
 
         val dstBitmap = try {
@@ -270,16 +566,101 @@ object MangaUpscaler {
         }
 
         val startNs = System.nanoTime()
-        val success = try {
-            mutex.withLock {
-                val handle = ensureLoadedLocked(context.applicationContext, model)
-                if (handle == 0L) {
-                    false
+        val colorClass = classifyPageColor(srcBitmap)
+        val effectiveModel = when {
+            model.bwOnly && colorClass == PageColorClass.COLOR -> {
+                Log.d(TAG, "Color/webtoon page detected; routing ${model.name} -> REALESRGAN_ANIME_2X")
+                UpscalerModel.REALESRGAN_ANIME_2X
+            }
+            model.usesQnnNpu &&
+                model.paramAsset.isBlank() &&
+                !QnnUpscaler.hasAnyQnnArtifact(context.applicationContext, model) -> {
+                // Graceful fallback if a QNN-only model hasn't been synced yet
+                val fallback = if (colorClass == PageColorClass.COLOR) {
+                    UpscalerModel.REALESRGAN_ANIME_2X
                 } else {
-                    NativeUpscaler.nativeUpscaleBitmap(handle, srcBitmap, dstBitmap, model.tileSize)
+                    UpscalerModel.MANGAJANAI_SPAN96_2X
+                }
+                Log.w(TAG, "QNN artifact missing for ${model.name}; falling back to ${fallback.name}")
+                fallback
+            }
+            else -> model
+        }
+        val runOnQnn = effectiveModel.usesQnnNpu && QnnUpscaler.hasAnyQnnArtifact(context.applicationContext, effectiveModel)
+
+        val completionHandle = ctx[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                requestCancelled.set(true)
+                val active = activeRequest.get()
+                if (active != null && active.cancelled === requestCancelled) {
+                    if (nativeLibraryTouched && NativeUpscaler.isLoaded) {
+                        NativeUpscaler.nativeCancelRequest(active.id)
+                    }
+                }
+            }
+        }
+
+        val success = try {
+            ctx.ensureActive()
+            if (isAborted()) {
+                false
+            } else {
+                mutex.withLock {
+                    ctx.ensureActive()
+                    if (isAborted()) {
+                        false
+                    } else {
+                        val requestId = nextRequestId.incrementAndGet()
+                        val req = ActiveRequest(
+                            id = requestId,
+                            isPrefetch = isPrefetch,
+                            cancelled = requestCancelled,
+                        )
+                        activeRequest.set(req)
+                        try {
+                            if (isAborted()) {
+                                false
+                            } else if (runOnQnn) {
+                                QnnUpscaler.upscaleBitmapLocked(
+                                    appContext = context.applicationContext,
+                                    model = effectiveModel,
+                                    srcBitmap = srcBitmap,
+                                    dstBitmap = dstBitmap,
+                                    preserveTint = colorClass == PageColorClass.TINTED,
+                                    isCancelled = ::isAborted,
+                                )
+                            } else if (!NativeUpscaler.isLoaded) {
+                                false
+                            } else {
+                                nativeLibraryTouched = true
+                                NativeUpscaler.nativeSetUiBusy(uiBusy)
+                                NativeUpscaler.nativeSetCancelGeneration(cancelGeneration.get())
+                                if (isAborted()) {
+                                    false
+                                } else {
+                                    val handle = ensureLoadedLocked(context.applicationContext, effectiveModel)
+                                    if (handle == 0L || isAborted()) {
+                                        false
+                                    } else {
+                                        NativeUpscaler.nativeUpscaleBitmap(
+                                            handle = handle,
+                                            srcBitmap = srcBitmap,
+                                            dstBitmap = dstBitmap,
+                                            tileSize = effectiveModel.tileSize,
+                                            expectedGeneration = expectedGeneration,
+                                            requestId = requestId,
+                                        )
+                                    }
+                                }
+                            }
+                        } finally {
+                            activeRequest.compareAndSet(req, null)
+                        }
+                    }
                 }
             }
         } finally {
+            completionHandle?.dispose()
             srcBitmap.recycle()
         }
 
@@ -289,12 +670,51 @@ object MangaUpscaler {
         }
 
         val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
-        Log.d(TAG, "Upscaled ${width}x${height} -> ${dstBitmap.width}x${dstBitmap.height} with ${model.name} in ${elapsedMs}ms")
-        return dstBitmap
+        Log.d(
+            TAG,
+            "Upscaled ${width}x${height} -> ${dstBitmap.width}x${dstBitmap.height} " +
+                "with ${effectiveModel.name} ($colorClass) in ${elapsedMs}ms",
+        )
+        return UpscaleResult(dstBitmap, colorClass)
+    }
+
+    fun classifyPageColor(bitmap: Bitmap): PageColorClass {
+        if (NativeUpscaler.isLoaded && bitmap.config == Bitmap.Config.ARGB_8888) {
+            return when (NativeUpscaler.nativeClassifyPageColor(bitmap)) {
+                2 -> PageColorClass.COLOR
+                1 -> PageColorClass.TINTED
+                else -> PageColorClass.BW
+            }
+        }
+        // Fallback path if native library isn't loaded
+        val w = bitmap.width
+        val h = bitmap.height
+        val stepX = maxOf(1, w / 64)
+        val stepY = maxOf(1, h / 64)
+        var sampled = 0
+        var colorful = 0
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val px = bitmap.getPixel(x, y)
+                val r = (px ushr 16) and 0xFF
+                val g = (px ushr 8) and 0xFF
+                val b = px and 0xFF
+                val spread = maxOf(r, g, b) - minOf(r, g, b)
+                if (spread > 18) colorful++
+                sampled++
+                x += stepX
+            }
+            y += stepY
+        }
+        return if (sampled > 0 && colorful * 50 > sampled) PageColorClass.COLOR else PageColorClass.BW
     }
 
     suspend fun release() {
+        cancelAllPending()
         mutex.withLock {
+            QnnUpscaler.releaseLocked()
             nativeHandles.values.forEach { handle ->
                 if (handle != 0L) {
                     NativeUpscaler.nativeDestroy(handle)
@@ -343,14 +763,24 @@ object MangaUpscaler {
         } else {
             return null
         }
-        return File(File(context.cacheDir, CACHE_DIR_NAME), "${model.name.lowercase()}_$keyPart.jpg")
+        return File(File(context.cacheDir, CACHE_DIR_NAME), "${model.name.lowercase()}_$keyPart.webp")
     }
 
     private fun trimCacheIfNeeded(dir: File) {
         val files = dir.listFiles()?.filter { it.isFile } ?: return
-        var total = files.sumOf { it.length() }
+        // Clean up legacy .jpg cache entries from older versions
+        var total = 0L
+        val active = mutableListOf<File>()
+        for (file in files) {
+            if (file.name.endsWith(".jpg")) {
+                file.delete()
+            } else {
+                total += file.length()
+                active.add(file)
+            }
+        }
         if (total <= MAX_CACHE_BYTES) return
-        val sorted = files.sortedBy { it.lastModified() }
+        val sorted = active.sortedBy { it.lastModified() }
         for (file in sorted) {
             if (total <= MAX_CACHE_BYTES * 3 / 4) break
             val len = file.length()

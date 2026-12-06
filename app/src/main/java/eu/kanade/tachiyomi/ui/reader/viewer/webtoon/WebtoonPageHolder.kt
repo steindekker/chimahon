@@ -14,6 +14,7 @@ import androidx.core.view.updateLayoutParams
 import androidx.core.view.updateMargins
 import chimahon.MediaInfo
 import chimahon.upscaler.MangaUpscaler
+import chimahon.upscaler.UpscalePriority
 import chimahon.upscaler.UpscalerModel
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
 import eu.kanade.presentation.util.formattedMessage
@@ -30,6 +31,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -128,6 +130,8 @@ class WebtoonPageHolder(
     fun bind(page: ReaderPage) {
         this.page = page
         loadJob?.cancel()
+        upscaleJob?.cancel()
+        upscaleJob = null
         loadJob = scope.launch { loadPageAndProcessStatus() }
         refreshLayoutParams()
     }
@@ -281,36 +285,45 @@ class WebtoonPageHolder(
                 if (bytesToUpscale != null && !isAnimated && model != UpscalerModel.OFF) {
                     upscaleJob = scope.launch {
                         try {
-                            // Debounce so fast scrolling cancels intermediate strips before hitting GPU
+                            // Debounce so fast scrolling cancels intermediate strips before hitting GPU/NPU
                             delay(250)
+                            ensureActive()
                             val bmp = MangaUpscaler.upscaleToBitmap(
                                 context = frame.context,
                                 inputBytes = bytesToUpscale,
                                 model = model,
                                 cacheKey = cacheKey,
+                                priority = UpscalePriority.VISIBLE,
                             ) ?: return@launch
-                            if (viewer.config.upscalerModel != model) {
+                            try {
+                                if (viewer.config.upscalerModel != model) {
+                                    bmp.recycle()
+                                    return@launch
+                                }
+                                // Wait for active scroll to settle before swapping the image view
+                                while (viewer.recycler.scrollState != androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE) {
+                                    delay(50)
+                                }
+                                ensureActive()
+                                if (viewer.config.upscalerModel != model) {
+                                    bmp.recycle()
+                                    return@launch
+                                }
+                            } catch (e: CancellationException) {
                                 bmp.recycle()
-                                return@launch
-                            }
-                            // Wait for active scroll to settle before swapping the image view
-                            while (viewer.recycler.scrollState != androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE) {
-                                delay(50)
-                            }
-                            if (viewer.config.upscalerModel != model) {
-                                bmp.recycle()
-                                return@launch
+                                throw e
                             }
                             if (bmp.width <= 4096 && bmp.height <= 4096) {
                                 frame.swapUpscaledBitmap(bmp, imageConfig)
                             } else {
-                                val bytes = withIOContext {
-                                    java.io.ByteArrayOutputStream().use { out ->
-                                        bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
-                                        out.toByteArray()
+                                val bytes = try {
+                                    withIOContext {
+                                        MangaUpscaler.encodeHybridWebp(bmp, MangaUpscaler.classifyPageColor(bmp))
                                     }
+                                } finally {
+                                    bmp.recycle()
                                 }
-                                bmp.recycle()
+                                ensureActive()
                                 frame.setImage(Buffer().write(bytes), false, imageConfig)
                             }
                         } catch (_: CancellationException) {

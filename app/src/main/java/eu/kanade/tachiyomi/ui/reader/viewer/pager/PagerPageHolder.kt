@@ -13,6 +13,7 @@ import androidx.core.view.isVisible
 import chimahon.DictionaryRepository
 import chimahon.MediaInfo
 import chimahon.upscaler.MangaUpscaler
+import chimahon.upscaler.UpscalePriority
 import chimahon.upscaler.UpscalerModel
 import eu.kanade.presentation.util.formattedMessage
 import eu.kanade.tachiyomi.databinding.ReaderErrorBinding
@@ -32,6 +33,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -158,6 +160,10 @@ class PagerPageHolder(
         clearOcr()
         panelDetectionJob?.cancel()
         panelDetectionJob = null
+        cancelUpscale()
+    }
+
+    fun cancelUpscale() {
         upscaleJob?.cancel()
         upscaleJob = null
     }
@@ -375,8 +381,11 @@ class PagerPageHolder(
         upscaleJob?.cancel()
         upscaleJob = scope.launch {
             try {
-                // Short debounce so fast page-flipping cancels before touching the GPU
-                delay(180)
+                // Short debounce so fast page-flipping cancels before touching the GPU/NPU,
+                // and let the currently selected page enter before offscreen ViewPager neighbors.
+                val isCurrentPage = viewer.currentPage == page || viewer.currentPage == extraPage
+                delay(if (isCurrentPage) 120L else 400L)
+                ensureActive()
                 val key1 = "${page.chapter.chapter.id}_${page.index}"
                 val key2 = extraPage?.let { "${it.chapter.chapter.id}_${it.index}" }
 
@@ -385,15 +394,23 @@ class PagerPageHolder(
                     val inputBytes = withIOContext {
                         streamFn().use { it.readBytes() }
                     }
+                    ensureActive()
                     val bmp = MangaUpscaler.upscaleToBitmap(
                         context = context,
                         inputBytes = inputBytes,
                         model = model,
                         cacheKey = key1,
+                        priority = UpscalePriority.VISIBLE,
                     ) ?: return@launch
                     if (viewer.config.upscalerModel != model) {
                         bmp.recycle()
                         return@launch
+                    }
+                    try {
+                        ensureActive()
+                    } catch (e: CancellationException) {
+                        bmp.recycle()
+                        throw e
                     }
                     if (bmp.width <= 4096 && bmp.height <= 4096) {
                         swapUpscaledBitmap(bmp, imageConfig)
@@ -466,6 +483,7 @@ class PagerPageHolder(
             inputBytes = inputBytes,
             model = model,
             cacheKey = cacheKey,
+            priority = UpscalePriority.VISIBLE,
         ) ?: return source
         return Buffer().write(upscaled)
     }
