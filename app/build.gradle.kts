@@ -17,8 +17,16 @@ plugins {
 
 val enableUpdater = Config.enableUpdater
 val hasLocalOcr = file("../chimahon-local-ocr/build.gradle.kts").exists()
+val isCi = providers.environmentVariable("CI").isPresent
+val forceGitMetadata = providers.gradleProperty("chimahon.gitMetadata").orNull.toBoolean()
+val requestedNonDebugVariant = gradle.startParameter.taskNames.any { task ->
+    val t = task.lowercase()
+    listOf("release", "preview", "foss", "benchmark").any { t.contains(it) }
+}
+val useRealGitMetadata = isCi || forceGitMetadata || requestedNonDebugVariant
 // Without CI's release properties, use the latest release tag, encoded like release.yml does.
-val releaseVersionName = providers.gradleProperty("releaseVersionName").orNull ?: getLatestReleaseVersion()
+val releaseVersionName = providers.gradleProperty("releaseVersionName").orNull
+    ?: if (useRealGitMetadata) getLatestReleaseVersion() else null
 val releaseVersionCode = providers.gradleProperty("releaseVersionCode").orNull?.toIntOrNull()
     ?: releaseVersionName?.split(".")?.map(String::toInt)?.let { (major, minor, patch) ->
         major * 10000 + minor * 100 + patch
@@ -62,13 +70,6 @@ val rendererSourceHash = if (nativeDiagnostics || includeLocalDictionaryHarness)
     "disabled"
 }
 
-val isCi = providers.environmentVariable("CI").isPresent
-val forceGitMetadata = providers.gradleProperty("chimahon.gitMetadata").orNull.toBoolean()
-val requestedNonDebugVariant = gradle.startParameter.taskNames.any { task ->
-    val t = task.lowercase()
-    listOf("release", "preview", "foss", "benchmark").any { t.contains(it) }
-}
-val useRealGitMetadata = isCi || forceGitMetadata || requestedNonDebugVariant
 val commitCount = if (useRealGitMetadata) getCommitCount() else "0"
 val gitSha = if (useRealGitMetadata) getGitSha() else "dev"
 val lastCommitBuildTime = if (useRealGitMetadata) getBuildTime(useLastCommitTime = true) else "1970-01-01T00:00:00Z"
