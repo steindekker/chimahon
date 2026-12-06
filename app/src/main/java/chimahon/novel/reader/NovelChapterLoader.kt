@@ -4,14 +4,18 @@ import android.content.Context
 import chimahon.novel.cache.NovelChapterCache
 import chimahon.novel.download.NovelDownloadProvider
 import chimahon.novel.manager.NovelSourceManager
+import chimahon.novel.plugin.SimpleLNReaderSource
 import chimahon.novel.ui.detail.SourceChapterBookBuilder
 import chimahon.novel.data.BookStorage
+import eu.kanade.tachiyomi.sourcenovel.HttpNovelSource
 import eu.kanade.tachiyomi.sourcenovel.NovelSource
 import eu.kanade.tachiyomi.sourcenovel.model.ChapterContent
 import eu.kanade.tachiyomi.sourcenovel.model.SNChapter
 import eu.kanade.tachiyomi.sourcenovel.model.SNNovel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 import tachiyomi.domain.novel.model.toSNNovel
 import tachiyomi.domain.novel.repository.NovelChapterRepository
 import tachiyomi.domain.novel.repository.NovelRepository
@@ -34,20 +38,50 @@ class NovelChapterLoader(
     private val htmlCache: NovelChapterCache = Injekt.get(),
 ) {
 
-    suspend fun loadChapterHtml(bookId: String, spineIndex: Int, novelId: Long? = null): String =
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<String>>()
+
+    suspend fun loadChapterHtml(bookId: String, spineIndex: Int, novelId: Long? = null): String {
+        val flightKey = "$bookId:$spineIndex:${novelId ?: -1L}"
+        val mine = CompletableDeferred<String>()
+        val existing = inFlight.putIfAbsent(flightKey, mine)
+        if (existing != null) return existing.await()
+        try {
+            val html = loadChapterHtmlInternal(bookId, spineIndex, novelId)
+            mine.complete(html)
+            return html
+        } catch (t: Throwable) {
+            mine.completeExceptionally(t)
+            throw t
+        } finally {
+            inFlight.remove(flightKey, mine)
+        }
+    }
+
+    private suspend fun loadChapterHtmlInternal(bookId: String, spineIndex: Int, novelId: Long?): String =
         withContext(Dispatchers.IO) {
             val resolved = resolve(bookId, spineIndex, novelId) ?: throw IllegalStateException("Unknown chapter")
             val (source, novel, chapter) = resolved
+            val chapterUrl = (source as? HttpNovelSource)?.getChapterUrl(chapter)
+            val siteOrigin = (source as? SimpleLNReaderSource)?.baseUrl?.trim()?.trimEnd('/')
+                ?.takeIf { it.isNotBlank() }?.let { "$it/" }
+            val baseUrl = chapterUrl ?: siteOrigin.orEmpty()
+            val headers = (source as? SimpleLNReaderSource)?.downloadHeaders(chapter.url)
+            val referer = chapterUrl ?: headers?.get("Referer") ?: siteOrigin
+            val userAgent = headers?.get("User-Agent")
 
             findDownloadedContent(source, novel.title, chapter)?.let { (raw, isHtml) ->
-                return@withContext mirror(bookId, if (isHtml) buildHtml(raw) else buildText(raw))
+                val xhtml = if (isHtml) buildHtml(raw, baseUrl) else buildText(raw)
+                return@withContext mirror(bookId, xhtml, referer, userAgent)
             }
             val key = NovelChapterCache.cacheKey(source.id, novel.url, chapter.url)
-            htmlCache.getHtml(key)?.let { return@withContext mirror(bookId, it) }
+            htmlCache.getHtml(key)?.let { cached ->
+                val normalized = SourceChapterBookBuilder.normalizeChapterImages(cached, baseUrl)
+                return@withContext mirror(bookId, normalized, referer, userAgent)
+            }
 
-            val built = toXhtml(source.getChapterContent(chapter))
+            val built = toXhtml(source.getChapterContent(chapter), baseUrl)
             htmlCache.putHtml(key, built)
-            mirror(bookId, built)
+            mirror(bookId, built, referer, userAgent)
         }
 
     private fun findDownloadedContent(
@@ -64,9 +98,9 @@ class NovelChapterLoader(
         }
     }
 
-    private fun toXhtml(content: ChapterContent): String {
+    private fun toXhtml(content: ChapterContent, baseUrl: String = ""): String {
         if (content.isBlankContent()) throw IllegalStateException("Empty chapter")
-        return SourceChapterBookBuilder.chapterContentToXhtml(content)
+        return SourceChapterBookBuilder.chapterContentToXhtml(content, baseUrl)
     }
 
     private fun ChapterContent.isBlankContent(): Boolean = when (this) {
@@ -76,16 +110,21 @@ class NovelChapterLoader(
         is ChapterContent.Mixed -> items.isEmpty()
     }
 
-    private fun buildHtml(raw: String): String =
-        SourceChapterBookBuilder.buildHtmlChapterXhtml(raw)
+    private fun buildHtml(raw: String, baseUrl: String = ""): String =
+        SourceChapterBookBuilder.buildHtmlChapterXhtml(raw, baseUrl)
 
     private fun buildText(raw: String): String =
         SourceChapterBookBuilder.buildChapterXhtml(raw)
 
-    private suspend fun mirror(bookId: String, xhtml: String): String {
+    private suspend fun mirror(
+        bookId: String,
+        xhtml: String,
+        referer: String? = null,
+        userAgent: String? = null,
+    ): String {
         val dir = File(BookStorage.getBookDirectory(app, bookId), SourceChapterBookBuilder.CONTENT_DIR)
             .apply { mkdirs() }
-        return SourceChapterBookBuilder.mirrorChapterImages(xhtml, dir)
+        return SourceChapterBookBuilder.mirrorChapterImages(xhtml, dir, referer, userAgent)
     }
 
     private data class Resolved(

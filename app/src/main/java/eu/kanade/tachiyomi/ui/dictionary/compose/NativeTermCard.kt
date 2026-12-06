@@ -160,16 +160,28 @@ internal fun nativeCardPieces(card: TermCard, presentation: TermCardPresentation
         before = 10, after = 2, assignedWidth = (width - px(84)).coerceAtLeast(1))
     if (tags.isNotEmpty()) add(before = 4) { element("div") { tags.take(8).forEach { chip(it) } } }
     if (card.process.isNotEmpty() && card.process.map { it.name } != listOf(card.expression)) {
-        val summary = card.process.asReversed().joinToString(" \u00bb ") { it.name }
-        for (expanded in listOf(false, true)) add(before = 4, action = "process", expanded = expanded) {
-            element("div", "card-process") { text(summary + if (expanded) " \u25be" else " \u25b8") }
-        }
-        val rules = card.rules.split(cardTagWhitespace).filter { it.isNotBlank() }.distinct()
-        add(before = 2, action = "process-details") {
-            element("div") {
-                if (rules.isNotEmpty()) element("div") { rules.forEach { chip(it) } }
-                card.process.asReversed().forEach { step ->
-                    element("div", "card-process-step") { text("${step.name}: ${step.description}") }
+        if (card.process.all { it.description.isBlank() }) {
+            add(before = 4) {
+                element("div") {
+                    card.process.forEach { step ->
+                        element("div", "card-process") { text(step.name) }
+                    }
+                }
+            }
+        } else {
+            val summary = card.process.asReversed().joinToString(" \u00bb ") { it.name }
+            for (expanded in listOf(false, true)) add(before = 4, action = "process", expanded = expanded) {
+                element("div", "card-process") { text(summary + if (expanded) " \u25be" else " \u25b8") }
+            }
+            val rules = card.rules.split(cardTagWhitespace).filter { it.isNotBlank() }.distinct()
+            add(before = 2, action = "process-details") {
+                element("div") {
+                    if (rules.isNotEmpty()) element("div") { rules.forEach { chip(it) } }
+                    card.process.asReversed().forEach { step ->
+                        element("div", "card-process-step") {
+                            text(if (step.description.isNotBlank()) "${step.name}: ${step.description}" else step.name)
+                        }
+                    }
                 }
             }
         }
@@ -372,7 +384,8 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
     onAnkiQuickAdd: ((Int, Int?, String?, String?) -> Unit)?,
     onRecursiveLookup: ((String, String?, Int?, Float?, Float?, String?) -> Unit)?,
     audioEnabled: Boolean, autoplay: Boolean, accent: Color, onBg: Color,
-    onTextSelectionActiveChange: ((Boolean) -> Unit)? = null) {
+    onTextSelectionActiveChange: ((Boolean) -> Unit)? = null,
+    onSelectionControllerChanged: ((NativeSelectionController?) -> Unit)? = null) {
     var open by remember(model) { mutableStateOf(model.initiallyOpen) }
     var processDetails by remember(model) { mutableStateOf(false) }
     var selected by remember(model) { mutableStateOf<String?>(null) }
@@ -464,7 +477,8 @@ internal fun NativeTermCardContent(model: NativeTermCard, profile: AnkiProfile,
             onTextSelectionChanged = { text ->
                 selectedText = text
                 onTextSelectionActiveChange?.invoke(!text.isNullOrEmpty())
-            })
+            },
+            onSelectionControllerChanged = onSelectionControllerChanged)
         val headHeight = with(model.layout.density) { model.documents.getValue(model.pieces.first().nodes).height.toDp() }
         /* Chrome follows the drawing by one frame: the first composition of a card then only builds
            the native view, which is what the popup must show; the audio and Anki controls arrive on

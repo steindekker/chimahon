@@ -269,6 +269,8 @@
     <string name="pref_dict_layout">Layout</string>
     <string name="pref_dict_typography">Typography</string>
     <string name="pref_dict_content">Content</string>
+    <string name="pref_dict_collapse_behavior">Collapsible dictionaries</string>
+    <string name="pref_dict_categorize">Categorize dictionaries</string>
     <string name="pref_dict_active_profile">Active profile</string>
     <string name="pref_dict_profile_language">Language</string>
     <string name="ocr_source_automatic">Automatic</string>
@@ -312,6 +314,11 @@
     <!-- Search history -->
     <string name="pref_search_history">Search history</string>
     <string name="pref_search_history_summary">Remember recent searches across screens</string>
+    <!-- Player -->
+    <string name="pref_tap_top_area_to_pause">Tap top area to pause</string>
+    <string name="pref_pause_area_height">Pause area height</string>
+    <string name="pref_pause_area_height_summary">Double-tap gestures don\'t work inside this area</string>
+    <string name="pref_long_press_to_toggle_controls">Long-press to toggle controls</string>
     <!-- Camera OCR -->
     <string name="camera_ocr_title">Camera OCR</string>
     <string name="camera_ocr_capture">Take photo</string>
@@ -319,6 +326,16 @@
     <string name="camera_ocr_unavailable">No camera app is available on this device.</string>
     <string name="camera_ocr_permission_denied">Camera permission was not granted.</string>
     <string name="camera_ocr_capture_failed">Could not capture the photo.</string>
+    <!-- Screen OCR history -->
+    <string name="pref_ocr_history_enabled">Enable OCR history</string>
+    <string name="pref_ocr_history_enabled_summary">Long-press the floating capture button to open recent results. Nothing is saved to disk.</string>
+    <string name="pref_ocr_history_limit">OCR history results</string>
+    <string name="pref_ocr_history_limit_summary">Keep the latest %1$d results</string>
+    <string name="screen_lookup_silent_capture_button">Capture screen silently to OCR history</string>
+    <string name="screen_ocr_history_title">Screen OCR history</string>
+    <string name="screen_ocr_history_empty">No OCR history yet</string>
+    <string name="screen_ocr_history_item">OCR result #%1$d</string>
+    <string name="screen_ocr_history_open_failed">Could not open the OCR history result.</string>
     <!-- Player subtitles -->
     <string name="player_pref_subtitle_downloaded_subs">Downloaded subtitles folder</string>
     <string name="player_pref_subtitle_downloaded_subs_summary">Create and use a _subs folder in anime download folders. Subtitle files are matched to episodes by position.</string>

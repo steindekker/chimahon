@@ -286,6 +286,7 @@ data object DictionaryTab : Tab {
         val styles: List<DictionaryStyle> = currentFrame?.styles ?: emptyList()
         val mediaDataUris: Map<String, String> = currentFrame?.mediaDataUris ?: emptyMap()
         val existingExpressions: Set<String> = currentFrame?.existingExpressions ?: emptySet()
+        var pendingAnkiExpressions by remember { mutableStateOf(emptySet<String>()) }
         val entryJsons: List<String>? = currentFrame?.entryJsons
 
         fun buildTabs(): List<TabInfo> = lookupStack.mapIndexed { i, frame ->
@@ -486,53 +487,61 @@ data object DictionaryTab : Tab {
             val result = results.getOrNull(resultIndex) ?: return
             val frameIndex = activeTabIndex
             val expression = result.term.expression
+            if (expression in pendingAnkiExpressions) return
+            pendingAnkiExpressions = pendingAnkiExpressions + expression
             scope.launch {
-                val ankiResult = AnkiCardCreator.addToAnki(
-                    context = context,
-                    result = result,
-                    deck = ankiDeck,
-                    model = ankiModel,
-                    fieldMapJson = ankiFieldMap,
-                    tags = ankiTags,
-                    dupCheck = ankiDupCheck,
-                    dupScope = ankiDupScope,
-                    dupAction = ankiDupAction,
-                    sentence = sentenceOverride,
-                    offset = -1,
-                    webImageUrl = webImageUrl,
-                    webImageFallbackUrl = webImageFallbackUrl,
-                    glossaryIndex = glossaryIndex,
-                    popupSelection = popupSelection,
-                    selectedDict = selectedDict,
-                    styles = styles,
-                    forceOpen = false,
-                    type = "novel",
-                    syncOnCreate = ankiSyncOnCreate,
-                    profileId = activeProfile.id,
-                )
-                if (ankiResult is AnkiResult.Success || ankiResult is AnkiResult.CardExists || ankiResult is AnkiResult.OpenCard) {
-                    val frame = lookupStack.getOrNull(frameIndex)
-                    if (frame?.results?.getOrNull(resultIndex)?.term?.expression == expression) {
-                        val newExisting = frame.existingExpressions + expression
-                        lookupStack[frameIndex] = frame.copy(
-                            existingExpressions = newExisting,
-                            existingCardIds = cacheAnkiResultNoteId(
-                                frame.existingCardIds,
-                                expression,
-                                ankiResult,
-                            ),
-                        )
-                    }
-                }
-                when (ankiResult) {
-                    is AnkiResult.Success -> context.toast(MR.strings.anki_card_added)
-                    is AnkiResult.CardExists -> context.toast(MR.strings.anki_card_exists)
-                    is AnkiResult.OpenCard -> AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
-                    is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
-                    is AnkiResult.Error -> context.toast(
-                        context.stringResource(MR.strings.anki_card_error, ankiResult.message),
+                try {
+                    val ankiResult = AnkiCardCreator.addToAnki(
+                        context = context,
+                        result = result,
+                        deck = ankiDeck,
+                        model = ankiModel,
+                        fieldMapJson = ankiFieldMap,
+                        tags = ankiTags,
+                        dupCheck = ankiDupCheck,
+                        dupScope = ankiDupScope,
+                        dupAction = ankiDupAction,
+                        sentence = sentenceOverride,
+                        offset = -1,
+                        webImageUrl = webImageUrl,
+                        webImageFallbackUrl = webImageFallbackUrl,
+                        glossaryIndex = glossaryIndex,
+                        popupSelection = popupSelection,
+                        selectedDict = selectedDict,
+                        styles = styles,
+                        forceOpen = false,
+                        type = "novel",
+                        syncOnCreate = ankiSyncOnCreate,
+                        profileId = activeProfile.id,
+                        dictionaryOrder = activeProfile.dictionaryOrder,
+                        dictionaryCategories = activeProfile.dictionaryCategoryMap(),
                     )
-                    is AnkiResult.NotConfigured -> context.toast(MR.strings.anki_not_configured)
+                    if (ankiResult is AnkiResult.Success || ankiResult is AnkiResult.CardExists || ankiResult is AnkiResult.OpenCard) {
+                        val frame = lookupStack.getOrNull(frameIndex)
+                        if (frame?.results?.getOrNull(resultIndex)?.term?.expression == expression) {
+                            val newExisting = frame.existingExpressions + expression
+                            lookupStack[frameIndex] = frame.copy(
+                                existingExpressions = newExisting,
+                                existingCardIds = cacheAnkiResultNoteId(
+                                    frame.existingCardIds,
+                                    expression,
+                                    ankiResult,
+                                ),
+                            )
+                        }
+                    }
+                    when (ankiResult) {
+                        is AnkiResult.Success -> context.toast(MR.strings.anki_card_added)
+                        is AnkiResult.CardExists -> context.toast(MR.strings.anki_card_exists)
+                        is AnkiResult.OpenCard -> AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
+                        is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
+                        is AnkiResult.Error -> context.toast(
+                            context.stringResource(MR.strings.anki_card_error, ankiResult.message),
+                        )
+                        is AnkiResult.NotConfigured -> context.toast(MR.strings.anki_not_configured)
+                    }
+                } finally {
+                    pendingAnkiExpressions = pendingAnkiExpressions - expression
                 }
             }
         }
@@ -545,24 +554,31 @@ data object DictionaryTab : Tab {
                     val frameIndex = activeTabIndex
                     val expression = result.term.expression
                     if (forceOpen) {
-                        scope.launch {
-                            val cachedNoteId = lookupStack.getOrNull(frameIndex)?.existingCardIds?.get(expression)
-                            val noteIds = AnkiCardCreator.findExistingCardIds(
-                                context = context,
-                                expression = expression,
-                                deckName = ankiDeck,
-                                dupScope = ankiDupScope,
-                            ).ifEmpty { listOfNotNull(cachedNoteId) }
-                            if (noteIds.isEmpty()) return@launch
-                            val noteId = noteIds.first()
-                            val frame = lookupStack.getOrNull(frameIndex)
-                            if (frame?.results?.getOrNull(resultIndex)?.term?.expression == expression) {
-                                lookupStack[frameIndex] = frame.copy(
-                                    existingExpressions = frame.existingExpressions + expression,
-                                    existingCardIds = frame.existingCardIds + (expression to noteId),
-                                )
+                        if (expression !in pendingAnkiExpressions) {
+                            pendingAnkiExpressions = pendingAnkiExpressions + expression
+                            scope.launch {
+                                try {
+                                    val cachedNoteId = lookupStack.getOrNull(frameIndex)?.existingCardIds?.get(expression)
+                                    val noteIds = AnkiCardCreator.findExistingCardIds(
+                                        context = context,
+                                        expression = expression,
+                                        deckName = ankiDeck,
+                                        dupScope = ankiDupScope,
+                                    ).ifEmpty { listOfNotNull(cachedNoteId) }
+                                    if (noteIds.isEmpty()) return@launch
+                                    val noteId = noteIds.first()
+                                    val frame = lookupStack.getOrNull(frameIndex)
+                                    if (frame?.results?.getOrNull(resultIndex)?.term?.expression == expression) {
+                                        lookupStack[frameIndex] = frame.copy(
+                                            existingExpressions = frame.existingExpressions + expression,
+                                            existingCardIds = frame.existingCardIds + (expression to noteId),
+                                        )
+                                    }
+                                    AnkiDroidBridge(context).guiBrowseNotes(noteIds)
+                                } finally {
+                                    pendingAnkiExpressions = pendingAnkiExpressions - expression
+                                }
                             }
-                            AnkiDroidBridge(context).guiBrowseNotes(noteIds)
                         }
                     } else {
                         pendingMineOptions = PendingDictionaryMine(
@@ -840,6 +856,7 @@ data object DictionaryTab : Tab {
                         showPitchText = showPitchText,
                         activeProfile = activeProfile,
                         existingExpressions = existingExpressions,
+                        pendingAnkiExpressions = pendingAnkiExpressions,
                         entryJsons = entryJsons,
                         customCss = customCss,
                         eInkMode = eInkMode,

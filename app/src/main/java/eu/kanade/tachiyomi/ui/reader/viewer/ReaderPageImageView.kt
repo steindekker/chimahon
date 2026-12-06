@@ -1092,7 +1092,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
                         textOffset = lineStart,
                         geo = geo,
                         ssiv = ssiv,
-                        isVertical = isOcrLineVertical(block.vertical, geo),
+                        isVertical = isOcrLineVertical(block.vertical, geo, ssiv),
                     )?.let(::add)
                     lineStart += block.lines[i].length
                 }
@@ -1166,16 +1166,23 @@ open class ReaderPageImageView @JvmOverloads constructor(
             bottom = br.y,
             rotation = geo.rotation,
             vertical = isVertical,
+            charSpans = geo.charSpans,
         )
     }
 
-    private fun isOcrLineVertical(blockVertical: Boolean, geo: OcrLineGeometry): Boolean {
+    private fun isOcrLineVertical(
+        blockVertical: Boolean,
+        geo: OcrLineGeometry,
+        ssiv: SubsamplingScaleImageView,
+    ): Boolean {
+        val imgW = ssiv.sWidth.takeIf { it > 0 }?.toFloat() ?: 1f
+        val imgH = ssiv.sHeight.takeIf { it > 0 }?.toFloat() ?: 1f
         return OcrHitTester.isLineVertical(
             blockVertical = blockVertical,
-            left = geo.xmin,
-            top = geo.ymin,
-            right = geo.xmax,
-            bottom = geo.ymax,
+            left = geo.xmin * imgW,
+            top = geo.ymin * imgH,
+            right = geo.xmax * imgW,
+            bottom = geo.ymax * imgH,
         )
     }
 
