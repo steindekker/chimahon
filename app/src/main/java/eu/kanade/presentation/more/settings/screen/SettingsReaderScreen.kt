@@ -156,6 +156,7 @@ object SettingsReaderScreen : SearchableSettings {
                     preference = readerPreferences.imageUpscalerModel(),
                     entries = persistentMapOf(
                         UpscalerModel.OFF to stringResource(MR.strings.pref_image_upscaler_off),
+                        UpscalerModel.ANIMEJANAI_V3_SHARP_2X to stringResource(MR.strings.pref_image_upscaler_animejanai),
                         UpscalerModel.REALCUGAN_PRO_2X to stringResource(MR.strings.pref_image_upscaler_realcugan),
                         UpscalerModel.REALESRGAN_ANIME_2X to stringResource(MR.strings.pref_image_upscaler_realesrgan),
                     ),

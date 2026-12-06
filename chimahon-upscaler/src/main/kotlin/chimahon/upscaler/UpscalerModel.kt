@@ -52,4 +52,17 @@ enum class UpscalerModel(
         outputBlob = "output",
         tileSize = 256,
     ),
+    ANIMEJANAI_V3_SHARP_2X(
+        displayName = "AnimeJaNai V3 Sharp 2x",
+        description = "Sharpest text & original detail preservation (compact 2x)",
+        scale = 2,
+        paramAsset = "upscaler/animejanai_v3_sharp_2x.param",
+        binAsset = "upscaler/animejanai_v3_sharp_2x.bin",
+        prepadding = 10,
+        shrinkPad = false,
+        alignMultiple = 1,
+        inputBlob = "in0",
+        outputBlob = "out0",
+        tileSize = 256,
+    ),
 }

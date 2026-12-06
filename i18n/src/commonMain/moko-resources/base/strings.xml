@@ -723,6 +723,7 @@
     <string name="pref_image_upscaler_off">Off</string>
     <string name="pref_image_upscaler_realcugan">Real-CUGAN Pro 2x</string>
     <string name="pref_image_upscaler_realesrgan">Real-ESRGAN Anime 2x</string>
+    <string name="pref_image_upscaler_animejanai">AnimeJaNai V3 Sharp 2x</string>
     <string name="pref_skip_read_chapters">Skip chapters marked read</string>
     <string name="pref_skip_filtered_chapters">Skip filtered chapters</string>
     <string name="pref_skip_dupe_chapters">Skip duplicate chapters</string>
@@ -904,6 +905,18 @@
     <string name="anki_field_search_query">Search Query</string>
     <string name="anki_field_none">None (skip)</string>
     <string name="anki_not_configured">Anki deck and note type not configured</string>
+    <string name="mine_with_options_long_press_tip">Tip: long-press the add button to add a card instantly, without this sheet.</string>
+    <string name="mine_with_options_sentence_section">Sentence</string>
+    <string name="mine_with_options_loading">Loading examples...</string>
+    <string name="mine_with_options_add">Add</string>
+    <string name="mine_with_options_next">Next</string>
+    <string name="mine_with_options_back">Back</string>
+    <string name="mine_with_options_image_section">Image</string>
+    <string name="mine_with_options_image_loading">Loading images…</string>
+    <string name="mine_with_options_image_none">None</string>
+    <string name="mine_with_options_image_cover">Book cover</string>
+    <string name="mine_with_options_image_screenshot">Screenshot</string>
+    <string name="mine_with_options_no_images">No images found</string>
     <string name="pref_create_backup">Create backup</string>
     <string name="pref_create_backup_summ">Can be used to restore current library</string>
     <string name="pref_restore_backup">Restore backup</string>

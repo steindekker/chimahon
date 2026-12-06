@@ -34,6 +34,7 @@ private val flashColors = listOf(
 
 private val upscalerModels = listOf(
     MR.strings.pref_image_upscaler_off to UpscalerModel.OFF,
+    MR.strings.pref_image_upscaler_animejanai to UpscalerModel.ANIMEJANAI_V3_SHARP_2X,
     MR.strings.pref_image_upscaler_realcugan to UpscalerModel.REALCUGAN_PRO_2X,
     MR.strings.pref_image_upscaler_realesrgan to UpscalerModel.REALESRGAN_ANIME_2X,
 )
