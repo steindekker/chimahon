@@ -421,7 +421,15 @@ open class ReaderPageImageView @JvmOverloads constructor(
         }
     }
 
+    private data class PendingZoomRestore(
+        val normCenterX: Float,
+        val normCenterY: Float,
+        val oldScale: Float,
+        val oldWidth: Int,
+    )
+
     private var freezeFrameView: AppCompatImageView? = null
+    private var pendingZoomRestore: PendingZoomRestore? = null
 
     fun setImage(source: BufferedSource, isAnimated: Boolean, config: Config) {
         this.config = config
@@ -439,6 +447,22 @@ open class ReaderPageImageView @JvmOverloads constructor(
      * flicker frame, preserving the current view snapshot until the new bitmap is ready.
      */
     fun swapUpscaledBitmap(bitmap: android.graphics.Bitmap, config: Config) {
+        val ssiv = pageView as? SubsamplingScaleImageView
+        pendingZoomRestore = if (ssiv != null && ssiv.isReady && ssiv.sWidth > 0 && ssiv.sHeight > 0) {
+            val center = ssiv.center
+            if (center != null && ssiv.scale > ssiv.minScale * 1.02f) {
+                PendingZoomRestore(
+                    normCenterX = center.x / ssiv.sWidth.toFloat(),
+                    normCenterY = center.y / ssiv.sHeight.toFloat(),
+                    oldScale = ssiv.scale,
+                    oldWidth = ssiv.sWidth,
+                )
+            } else {
+                null
+            }
+        } else {
+            null
+        }
         val currentSnapshot = captureVisibleBitmap()
         if (currentSnapshot != null) {
             val overlay = freezeFrameView ?: AppCompatImageView(context).apply {
@@ -466,6 +490,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
 
     fun recycle() = pageView?.let {
         clearFreezeFrame()
+        pendingZoomRestore = null
         when (it) {
             is SubsamplingScaleImageView -> it.recycle()
             is AppCompatImageView -> it.dispose()
@@ -659,11 +684,20 @@ open class ReaderPageImageView @JvmOverloads constructor(
             object : SubsamplingScaleImageView.DefaultOnImageEventListener() {
                 override fun onReady() {
                     setupZoom(config)
-                    val direction = pendingOnPageReadyDirection
-                    pendingOnPageReadyDirection = null
-                    when {
-                        direction != null -> onPageReady(direction)
-                        isVisibleOnScreen() -> onPageReady(true)
+                    val restore = pendingZoomRestore
+                    pendingZoomRestore = null
+                    if (restore != null && sWidth > 0 && sHeight > 0) {
+                        val targetScale = (restore.oldScale * (restore.oldWidth.toFloat() / sWidth))
+                            .coerceIn(minScale, maxScale)
+                        val targetCenter = PointF(restore.normCenterX * sWidth, restore.normCenterY * sHeight)
+                        setScaleAndCenter(targetScale, targetCenter)
+                    } else {
+                        val direction = pendingOnPageReadyDirection
+                        pendingOnPageReadyDirection = null
+                        when {
+                            direction != null -> onPageReady(direction)
+                            isVisibleOnScreen() -> onPageReady(true)
+                        }
                     }
                     this@ReaderPageImageView.onImageLoaded()
                 }
