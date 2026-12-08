@@ -151,8 +151,43 @@ private data class RecursivePopupRequest(
 )
 
 
+private data class OcrLookupPopupParams(
+    val visible: Boolean,
+    val lookupString: String,
+    val fullText: String,
+    val charOffset: Int,
+    val onDismiss: () -> Unit,
+    val webView: WebView?,
+    val repository: DictionaryRepository,
+    val anchorX: Float,
+    val anchorY: Float,
+    val anchorWidth: Float,
+    val anchorHeight: Float,
+    val isVertical: Boolean,
+    val activeProfile: chimahon.anki.AnkiProfile,
+    val type: String,
+    val mediaInfo: MediaInfo?,
+    val screenshot: Bitmap?,
+    val onRequestScreenshot: (suspend () -> Bitmap?)?,
+    val onRequestCover: (suspend () -> ByteArray?)?,
+    val onRequestAnimatedScene: (suspend () -> ByteArray?)?,
+    val onRequestSentenceAudio: (suspend () -> ByteArray?)?,
+    val mediaRequest: AnkiMediaRequest?,
+    val onAnkiMediaWarnings: (List<AnkiMediaWarning>) -> Unit,
+    val onCropTriggered: ((Long, Int?) -> Unit)?,
+    val initialLookupDeferred: kotlinx.coroutines.Deferred<chimahon.DictionaryRepository.LookupResult2>?,
+    val initialEntryJsons: List<String>?,
+    val usePopup: Boolean,
+    val onTermMatched: ((Int, Int) -> Unit)?,
+    val onContentReadyChange: ((Boolean) -> Unit)?,
+    val dismissOnOutsideTap: Boolean,
+    val isRecursiveChild: Boolean,
+    val onNativeNavigateReady: (((Int) -> Unit)?) -> Unit,
+    val modifier: Modifier,
+    val titleId: String?,
+)
+
 @Composable
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 fun OcrLookupPopup(
     visible: Boolean = true,
     lookupString: String,
@@ -189,6 +224,86 @@ fun OcrLookupPopup(
     modifier: Modifier = Modifier,
     titleId: String? = null,
 ) {
+    // Keep the 33-parameter public signature as a thin wrapper so neither this method nor the
+    // body exceeds 256 DEX registers (which triggers an R8/D8 register-truncation VerifyError on
+    // the 2nd $default bitmask parameter).
+    OcrLookupPopupImpl(
+        params = OcrLookupPopupParams(
+            visible = visible,
+            lookupString = lookupString,
+            fullText = fullText,
+            charOffset = charOffset,
+            onDismiss = onDismiss,
+            webView = webView,
+            repository = repository,
+            anchorX = anchorX,
+            anchorY = anchorY,
+            anchorWidth = anchorWidth,
+            anchorHeight = anchorHeight,
+            isVertical = isVertical,
+            activeProfile = activeProfile,
+            type = type,
+            mediaInfo = mediaInfo,
+            screenshot = screenshot,
+            onRequestScreenshot = onRequestScreenshot,
+            onRequestCover = onRequestCover,
+            onRequestAnimatedScene = onRequestAnimatedScene,
+            onRequestSentenceAudio = onRequestSentenceAudio,
+            mediaRequest = mediaRequest,
+            onAnkiMediaWarnings = onAnkiMediaWarnings,
+            onCropTriggered = onCropTriggered,
+            initialLookupDeferred = initialLookupDeferred,
+            initialEntryJsons = initialEntryJsons,
+            usePopup = usePopup,
+            onTermMatched = onTermMatched,
+            onContentReadyChange = onContentReadyChange,
+            dismissOnOutsideTap = dismissOnOutsideTap,
+            isRecursiveChild = isRecursiveChild,
+            onNativeNavigateReady = onNativeNavigateReady,
+            modifier = modifier,
+            titleId = titleId,
+        ),
+    )
+}
+
+@Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
+    val (
+        visible,
+        lookupString,
+        fullText,
+        charOffset,
+        onDismiss,
+        webView,
+        repository,
+        anchorX,
+        anchorY,
+        anchorWidth,
+        anchorHeight,
+        isVertical,
+        activeProfile,
+        type,
+        mediaInfo,
+        screenshot,
+        onRequestScreenshot,
+        onRequestCover,
+        onRequestAnimatedScene,
+        onRequestSentenceAudio,
+        mediaRequest,
+        onAnkiMediaWarnings,
+        onCropTriggered,
+        initialLookupDeferred,
+        initialEntryJsons,
+        usePopup,
+        onTermMatched,
+        onContentReadyChange,
+        dismissOnOutsideTap,
+        isRecursiveChild,
+        onNativeNavigateReady,
+        modifier,
+        titleId,
+    ) = params
     chimahon.diagnostics.LookupProfiler.mark(chimahon.diagnostics.LookupProfiler.latestRequestId, "popup.compose.begin")
     val context = LocalContext.current
     remember(context) { eu.kanade.tachiyomi.ui.dictionary.LookupProfilingAndroid.install(context) }
