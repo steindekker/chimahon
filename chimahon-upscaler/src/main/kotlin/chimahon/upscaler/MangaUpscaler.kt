@@ -121,6 +121,7 @@ enum class PageColorClass {
 object MangaUpscaler {
     private const val TAG = "ChimahonUpscaler"
     private const val CACHE_DIR_NAME = "upscaled_pages"
+    private const val CACHE_GEN = "v5_1_final"
     private const val MAX_CACHE_BYTES = 512L * 1024L * 1024L // 512 MB Hybrid WebP LRU cache
     private const val MAX_SPREAD_WIDTH = 2600 // Fold 8 unfolded dual-page spread support
     private const val MAX_INPUT_PIXELS = 9_000_000L
@@ -763,16 +764,16 @@ object MangaUpscaler {
         } else {
             return null
         }
-        return File(File(context.cacheDir, CACHE_DIR_NAME), "${model.name.lowercase()}_$keyPart.webp")
+        return File(File(context.cacheDir, CACHE_DIR_NAME), "${model.name.lowercase()}_${CACHE_GEN}_$keyPart.webp")
     }
 
     private fun trimCacheIfNeeded(dir: File) {
         val files = dir.listFiles()?.filter { it.isFile } ?: return
-        // Clean up legacy .jpg cache entries from older versions
+        // Clean up legacy .jpg and pre-v2 cache entries from older model weights
         var total = 0L
         val active = mutableListOf<File>()
         for (file in files) {
-            if (file.name.endsWith(".jpg")) {
+            if (file.name.endsWith(".jpg") || !file.name.contains("_${CACHE_GEN}_")) {
                 file.delete()
             } else {
                 total += file.length()

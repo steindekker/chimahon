@@ -31,8 +31,8 @@ enum class UpscalerModel(
         tileSize = 0,
     ),
     HOSHI_RESUNET_2X(
-        displayName = "Hoshi Manga 2x (NPU · Anti-Halftone)",
-        description = "Unified wide-RF 1-ch luminance Hexagon NPU model: crisp halftones, smooth digital skin/irises, auto-routes color to Real-ESRGAN Anime v3",
+        displayName = "Hoshi Kanji v5.1 Pro 2x (NPU)",
+        description = "18.6M fused WaveRep-PLK Hexagon NPU model (v5.1 36k final · 326ms): 100% native-digital kanji & furigana, speckle-free bubbles (1.26% halo), crisp halftones, smooth digital skin/irises; auto-routes color to Real-ESRGAN Anime v3",
         scale = 2,
         paramAsset = "",
         binAsset = "",
