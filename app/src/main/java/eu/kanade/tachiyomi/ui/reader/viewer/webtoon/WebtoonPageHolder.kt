@@ -288,13 +288,30 @@ class WebtoonPageHolder(
                             // Debounce so fast scrolling cancels intermediate strips before hitting GPU/NPU
                             delay(250)
                             ensureActive()
-                            val bmp = MangaUpscaler.upscaleToBitmap(
+                            val rawBmp = MangaUpscaler.upscaleToBitmap(
                                 context = frame.context,
                                 inputBytes = bytesToUpscale,
                                 model = model,
                                 cacheKey = cacheKey,
                                 priority = UpscalePriority.VISIBLE,
                             ) ?: return@launch
+                            val bmp = try {
+                                if (viewer.config.upscalerModel != model) {
+                                    rawBmp.recycle()
+                                    return@launch
+                                }
+                                ensureActive()
+                                if (imageConfig.cropBorders && cropRect != null) {
+                                    withIOContext {
+                                        ReaderPageImageView.cropBitmap(rawBmp, cropRect)
+                                    }
+                                } else {
+                                    rawBmp
+                                }
+                            } catch (e: CancellationException) {
+                                if (!rawBmp.isRecycled) rawBmp.recycle()
+                                throw e
+                            }
                             try {
                                 if (viewer.config.upscalerModel != model) {
                                     bmp.recycle()

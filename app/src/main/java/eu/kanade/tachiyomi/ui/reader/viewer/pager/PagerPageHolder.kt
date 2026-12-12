@@ -341,7 +341,7 @@ class PagerPageHolder(
                 removeErrorLayout()
                 maybeStartPanelDetection(loadResult)
                 if (needsBackgroundUpscale && !loadResult.isAnimated && upscalerModel != UpscalerModel.OFF) {
-                    startBackgroundUpscale(streamFn, streamFn2, upscalerModel, imageConfig)
+                    startBackgroundUpscale(streamFn, streamFn2, upscalerModel, imageConfig, pageCropRect)
                 }
             }
         } catch (e: Throwable) {
@@ -377,6 +377,7 @@ class PagerPageHolder(
         streamFn2: (() -> java.io.InputStream)?,
         model: UpscalerModel,
         imageConfig: Config,
+        cropRect: RectF?,
     ) {
         upscaleJob?.cancel()
         upscaleJob = scope.launch {
@@ -395,13 +396,30 @@ class PagerPageHolder(
                         streamFn().use { it.readBytes() }
                     }
                     ensureActive()
-                    val bmp = MangaUpscaler.upscaleToBitmap(
+                    val rawBmp = MangaUpscaler.upscaleToBitmap(
                         context = context,
                         inputBytes = inputBytes,
                         model = model,
                         cacheKey = key1,
                         priority = UpscalePriority.VISIBLE,
                     ) ?: return@launch
+                    val bmp = try {
+                        if (viewer.config.upscalerModel != model) {
+                            rawBmp.recycle()
+                            return@launch
+                        }
+                        ensureActive()
+                        if (imageConfig.cropBorders && cropRect != null) {
+                            withIOContext {
+                                cropBitmap(rawBmp, cropRect)
+                            }
+                        } else {
+                            rawBmp
+                        }
+                    } catch (e: CancellationException) {
+                        if (!rawBmp.isRecycled) rawBmp.recycle()
+                        throw e
+                    }
                     if (viewer.config.upscalerModel != model) {
                         bmp.recycle()
                         return@launch
@@ -448,7 +466,12 @@ class PagerPageHolder(
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                     if (bounds.outWidth in 1..4096 && bounds.outHeight in 1..4096) {
-                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withIOContext null
+                        if (imageConfig.cropBorders && cropRect != null) {
+                            cropBitmap(decoded, cropRect)
+                        } else {
+                            decoded
+                        }
                     } else {
                         null
                     }

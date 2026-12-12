@@ -61,6 +61,7 @@ import tachiyomi.core.common.util.system.flattenToString
 import tachiyomi.core.common.util.system.logcat
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlin.math.roundToInt
 
 /**
  * A wrapper view for showing page image.
@@ -1207,6 +1208,64 @@ open class ReaderPageImageView @JvmOverloads constructor(
         LEFT,
         CENTER,
         RIGHT,
+    }
+
+    companion object {
+        /**
+         * Computes integer pixel crop bounds `[left, top, cropWidth, cropHeight]` for a bitmap
+         * of size [width]x[height] from normalized `[0..1]` crop coordinates, or `null` if no
+         * cropping is needed (or dimensions are invalid).
+         */
+        internal fun computeCropPixelBounds(
+            width: Int,
+            height: Int,
+            normLeft: Float,
+            normTop: Float,
+            normRight: Float,
+            normBottom: Float,
+        ): IntArray? {
+            if (width <= 0 || height <= 0) return null
+            if (!normLeft.isFinite() || !normTop.isFinite() || !normRight.isFinite() || !normBottom.isFinite()) {
+                return null
+            }
+            val left = (normLeft * width).roundToInt().coerceIn(0, width - 1)
+            val top = (normTop * height).roundToInt().coerceIn(0, height - 1)
+            val right = (normRight * width).roundToInt().coerceIn(left + 1, width)
+            val bottom = (normBottom * height).roundToInt().coerceIn(top + 1, height)
+            val cropW = right - left
+            val cropH = bottom - top
+            if (left == 0 && top == 0 && cropW == width && cropH == height) {
+                return null
+            }
+            return intArrayOf(left, top, cropW, cropH)
+        }
+
+        /**
+         * Crops [bitmap] to the normalized [cropRect] (in `[0..1]` coordinates).
+         * Returns a newly allocated cropped [android.graphics.Bitmap] and recycles [bitmap]
+         * when cropping occurs, or returns [bitmap] unchanged if [cropRect] covers the full image.
+         */
+        fun cropBitmap(bitmap: android.graphics.Bitmap, cropRect: RectF): android.graphics.Bitmap {
+            val bounds = computeCropPixelBounds(
+                width = bitmap.width,
+                height = bitmap.height,
+                normLeft = cropRect.left,
+                normTop = cropRect.top,
+                normRight = cropRect.right,
+                normBottom = cropRect.bottom,
+            ) ?: return bitmap
+            val cropped = android.graphics.Bitmap.createBitmap(
+                bitmap,
+                bounds[0],
+                bounds[1],
+                bounds[2],
+                bounds[3],
+            )
+            if (cropped !== bitmap) {
+                bitmap.recycle()
+            }
+            return cropped
+        }
     }
 }
 
