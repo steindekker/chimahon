@@ -56,6 +56,8 @@ private val JP_VERTICAL_PUNCT = setOf(
 internal object DesktopInputState {
     @Volatile var isShiftHeld: Boolean = false
     @Volatile var isCtrlHeld: Boolean = false
+    @Volatile var cursorPanMode: Boolean = false
+    @Volatile var isOcrPopupOpen: Boolean = false
 
     fun onKeyEvent(event: KeyEvent) {
         when (event.keyCode) {
@@ -601,6 +603,7 @@ class OcrSubsamplingImageView(
 
     override fun onDetachedFromWindow() {
         cancelPendingHover()
+        stopCursorPan()
         super.onDetachedFromWindow()
     }
 
@@ -615,15 +618,20 @@ class OcrSubsamplingImageView(
         when (event.actionMasked) {
             MotionEvent.ACTION_HOVER_EXIT -> {
                 cancelPendingHover()
+                stopCursorPan()
             }
             MotionEvent.ACTION_HOVER_ENTER,
             MotionEvent.ACTION_HOVER_MOVE,
             -> {
                 val shiftHeld = (event.metaState and KeyEvent.META_SHIFT_ON) != 0 || DesktopInputState.isShiftHeld
                 if (shiftHeld) {
+                    stopCursorPan()
                     handleShiftHover(event.x, event.y, event.eventTime)
                 } else {
                     cancelPendingHover()
+                    if (DesktopInputState.cursorPanMode && !DesktopInputState.isOcrPopupOpen) {
+                        handleCursorPanHover(event.x, event.y)
+                    }
                 }
             }
         }
@@ -636,7 +644,7 @@ class OcrSubsamplingImageView(
             event.actionMasked == MotionEvent.ACTION_SCROLL
         ) {
             val ctrlHeld = (event.metaState and KeyEvent.META_CTRL_ON) != 0 || DesktopInputState.isCtrlHeld
-            if (ctrlHeld) {
+            if (ctrlHeld || DesktopInputState.cursorPanMode) {
                 val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
                 if (vScroll != 0f && zoomByWheel(vScroll, event.x, event.y, event.eventTime)) {
                     return true
@@ -753,6 +761,129 @@ class OcrSubsamplingImageView(
         return true
     }
 
+    private var cursorPanTargetCx: Float = Float.NaN
+    private var cursorPanTargetCy: Float = Float.NaN
+    private var cursorPanLastFrameNs: Long = 0L
+    private var cursorPanActive: Boolean = false
+
+    private val cursorPanFrameCallback = object : android.view.Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!cursorPanActive ||
+                !isAttachedToWindow ||
+                !isReady ||
+                !isZoomedIn() ||
+                !DesktopInputState.cursorPanMode ||
+                DesktopInputState.isOcrPopupOpen ||
+                DesktopInputState.isShiftHeld ||
+                cursorPanTargetCx.isNaN() ||
+                cursorPanTargetCy.isNaN()
+            ) {
+                cursorPanActive = false
+                cursorPanLastFrameNs = 0L
+                return
+            }
+
+            // Let wheel zoom animation finish cleanly before cursor-pan takes over.
+            if (SystemClock.uptimeMillis() - wheelZoomLastTimeMs < WHEEL_ZOOM_ANIM_DURATION_MS) {
+                cursorPanLastFrameNs = frameTimeNanos
+                android.view.Choreographer.getInstance().postFrameCallback(this)
+                return
+            }
+
+            val current = center
+            if (current == null) {
+                cursorPanActive = false
+                cursorPanLastFrameNs = 0L
+                return
+            }
+
+            val dtSec = if (cursorPanLastFrameNs == 0L) {
+                1f / 120f
+            } else {
+                ((frameTimeNanos - cursorPanLastFrameNs) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+            }
+            cursorPanLastFrameNs = frameTimeNanos
+
+            val dx = cursorPanTargetCx - current.x
+            val dy = cursorPanTargetCy - current.y
+            val distSq = dx * dx + dy * dy
+            if (distSq < 0.16f) {
+                setScaleAndCenter(scale, PointF(cursorPanTargetCx, cursorPanTargetCy))
+                cursorPanActive = false
+                cursorPanLastFrameNs = 0L
+                return
+            }
+
+            val alpha = (1.0 - kotlin.math.exp((-dtSec * CURSOR_PAN_DAMPING).toDouble())).toFloat()
+            val nextCx = current.x + dx * alpha
+            val nextCy = current.y + dy * alpha
+            setScaleAndCenter(scale, PointF(nextCx, nextCy))
+            android.view.Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    /**
+     * Smoothly maps pointer hover position across the viewport to the valid zoomed pan bounds
+     * with an 8% edge margin so every corner speech bubble is reachable without hitting screen bezels.
+     */
+    fun handleCursorPanHover(viewX: Float, viewY: Float): Boolean {
+        if (!DesktopInputState.cursorPanMode ||
+            DesktopInputState.isOcrPopupOpen ||
+            DesktopInputState.isShiftHeld ||
+            !isReady ||
+            !isZoomedIn() ||
+            width <= 0 ||
+            height <= 0 ||
+            sWidth <= 0 ||
+            sHeight <= 0
+        ) {
+            stopCursorPan()
+            return false
+        }
+
+        val currentScale = scale.coerceAtLeast(0.01f)
+        val halfVisibleW = width / (2f * currentScale)
+        val halfVisibleH = height / (2f * currentScale)
+
+        val normX = ((viewX / width.toFloat()) - CURSOR_PAN_EDGE_MARGIN) / (1f - 2f * CURSOR_PAN_EDGE_MARGIN)
+        val normY = ((viewY / height.toFloat()) - CURSOR_PAN_EDGE_MARGIN) / (1f - 2f * CURSOR_PAN_EDGE_MARGIN)
+        val clampedX = normX.coerceIn(0f, 1f)
+        val clampedY = normY.coerceIn(0f, 1f)
+
+        cursorPanTargetCx = if (sWidth * currentScale <= width) {
+            sWidth / 2f
+        } else {
+            val minCx = halfVisibleW
+            val maxCx = (sWidth - halfVisibleW).coerceAtLeast(minCx)
+            minCx + clampedX * (maxCx - minCx)
+        }
+
+        cursorPanTargetCy = if (sHeight * currentScale <= height) {
+            sHeight / 2f
+        } else {
+            val minCy = halfVisibleH
+            val maxCy = (sHeight - halfVisibleH).coerceAtLeast(minCy)
+            minCy + clampedY * (maxCy - minCy)
+        }
+
+        if (!cursorPanActive) {
+            cursorPanActive = true
+            cursorPanLastFrameNs = 0L
+            android.view.Choreographer.getInstance().postFrameCallback(cursorPanFrameCallback)
+        }
+        return true
+    }
+
+    fun stopCursorPan() {
+        if (cursorPanActive) {
+            cursorPanActive = false
+            cursorPanLastFrameNs = 0L
+            android.view.Choreographer.getInstance().removeFrameCallback(cursorPanFrameCallback)
+        }
+        cursorPanTargetCx = Float.NaN
+        cursorPanTargetCy = Float.NaN
+    }
+
     /**
      * Smooth proportional vertical pan for plain mouse wheel while zoomed in.
      */
@@ -785,6 +916,7 @@ class OcrSubsamplingImageView(
             dismissHandledInThisGesture = false
             wheelZoomTargetScale = Float.NaN
             cancelPendingHover()
+            stopCursorPan()
         }
 
         // On ACTION_DOWN, check if we hit an OCR block and cache the result
@@ -950,5 +1082,7 @@ class OcrSubsamplingImageView(
         private const val WHEEL_ZOOM_ANIM_DURATION_MS = 90L
         private const val WHEEL_PAN_STEP_DP = 120f
         private const val WHEEL_PAN_ANIM_DURATION_MS = 80L
+        private const val CURSOR_PAN_EDGE_MARGIN = 0.08f
+        private const val CURSOR_PAN_DAMPING = 11.0f
     }
 }

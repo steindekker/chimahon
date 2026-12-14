@@ -245,6 +245,8 @@ class ReaderPreferences(
     fun centerMarginType() = preferenceStore.getInt("center_margin_type", PagerConfig.CenterMarginType.NONE)
 
     fun archiveReaderMode() = preferenceStore.getInt("archive_reader_mode", ArchiveReaderMode.LOAD_FROM_FILE)
+
+    fun desktopCursorPanMode() = preferenceStore.getBoolean("pref_desktop_cursor_pan_mode", false)
     // SY <--
 
     enum class FlashColor {

@@ -768,7 +768,12 @@ abstract class PagerViewer(
                     val shiftHeld = (event.metaState and KeyEvent.META_SHIFT_ON) != 0 || DesktopInputState.isShiftHeld
                     if (shiftHeld) {
                         findPageHolderAtScreenCoords(event.rawX, event.rawY)?.let { (holder, localX, localY) ->
+                            holder.stopCursorPan()
                             holder.handleShiftHoverAtViewCoords(localX, localY, event.eventTime)
+                        }
+                    } else if (DesktopInputState.cursorPanMode && !DesktopInputState.isOcrPopupOpen) {
+                        findPageHolderAtScreenCoords(event.rawX, event.rawY)?.let { (holder, localX, localY) ->
+                            holder.handleCursorPanHoverAtViewCoords(localX, localY)
                         }
                     }
                     return false
@@ -778,7 +783,7 @@ abstract class PagerViewer(
                     if (vScroll == 0.0f) return false
 
                     val ctrlHeld = (event.metaState and KeyEvent.META_CTRL_ON) != 0 || DesktopInputState.isCtrlHeld
-                    if (ctrlHeld) {
+                    if (ctrlHeld || DesktopInputState.cursorPanMode) {
                         val hit = findPageHolderAtScreenCoords(event.rawX, event.rawY)
                         val holder = hit?.first ?: (currentPage as? ReaderPage)?.let(::getPageHolder)
                         if (holder != null) {

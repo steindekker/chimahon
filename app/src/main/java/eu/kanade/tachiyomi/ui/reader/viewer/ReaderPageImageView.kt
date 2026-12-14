@@ -610,6 +610,15 @@ open class ReaderPageImageView @JvmOverloads constructor(
         return ssiv.handleShiftHover(viewX - ssiv.left, viewY - ssiv.top, eventTime)
     }
 
+    fun handleCursorPanHoverAtViewCoords(viewX: Float, viewY: Float): Boolean {
+        val ssiv = pageView as? OcrSubsamplingImageView ?: return false
+        return ssiv.handleCursorPanHover(viewX - ssiv.left, viewY - ssiv.top)
+    }
+
+    fun stopCursorPan() {
+        (pageView as? OcrSubsamplingImageView)?.stopCursorPan()
+    }
+
     /**
      * Pans the image.
      * @param fn a function that computes the new center of the image

@@ -1342,6 +1342,20 @@ class ReaderActivity : BaseActivity() {
         )
     }
 
+    private fun toggleCursorPanModeFromReader() {
+        val pref = readerPreferences.desktopCursorPanMode()
+        val next = !pref.get()
+        pref.set(next)
+        DesktopInputState.cursorPanMode = next
+        menuToggleToast?.cancel()
+        val msg = if (next) {
+            "Cursor pan mode: On (scroll to zoom, move mouse to pan)"
+        } else {
+            "Cursor pan mode: Off"
+        }
+        menuToggleToast = toast(msg)
+    }
+
     private fun toggleUpscalerFromReader() {
         val pref = readerPreferences.imageUpscalerModel()
         val current = pref.get()
@@ -1545,6 +1559,15 @@ class ReaderActivity : BaseActivity() {
                     }
                     return true
                 }
+                KeyEvent.KEYCODE_Z -> {
+                    if (isDown) {
+                        if (event.repeatCount == 0) {
+                            toggleCursorPanModeFromReader()
+                        }
+                        consumedDesktopKeyDownCode = event.keyCode
+                    }
+                    return true
+                }
             }
         }
 
@@ -1557,6 +1580,8 @@ class ReaderActivity : BaseActivity() {
      * implementation.
      */
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        DesktopInputState.isOcrPopupOpen = ocrPopupVisible
+        DesktopInputState.cursorPanMode = readerPreferences.desktopCursorPanMode().get()
         if (ocrSelectionPanelState != null || ocrRegionSelecting || viewModel.state.value.dialog != null) {
             return super.dispatchGenericMotionEvent(event)
         }
