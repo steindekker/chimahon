@@ -470,13 +470,14 @@ class PagerPageHolder(
                             val rightTop = (totalH - rightBmp.height) / 2f
                             canvas.drawBitmap(leftBmp, 0f, leftTop, null)
                             canvas.drawBitmap(rightBmp, (leftBmp.width + centerMargin).toFloat(), rightTop, null)
-                            if (imageConfig.cropBorders && cropRect != null) {
+                            val finalSw = if (imageConfig.cropBorders && cropRect != null) {
                                 val cropped = cropBitmap(combined, cropRect)
                                 if (cropped !== combined) combined.recycle()
                                 cropped
                             } else {
                                 combined
                             }
+                            toHardwareBitmap(finalSw)
                         } finally {
                             bmp1.recycle()
                             bmp2.recycle()
@@ -904,10 +905,34 @@ class PagerPageHolder(
             canvas.drawBitmap(rightBmp, (leftBmp.width + centerMargin).toFloat(), rightTop, null)
             imageSource.close()
             imageSource2.close()
-            combined
+            toHardwareBitmap(combined)
         } finally {
             b1.recycle()
             b2.recycle()
+        }
+    }
+
+    /**
+     * Converts a software ARGB_8888 bitmap into an immutable GPU-resident HARDWARE bitmap on the
+     * calling IO thread, recycling the software copy so Skia Vulkan renders at 144Hz with zero
+     * per-frame texture re-uploads and zero UI-thread allocation stalls.
+     */
+    private fun toHardwareBitmap(swBitmap: Bitmap): Bitmap {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O ||
+            swBitmap.config == Bitmap.Config.HARDWARE
+        ) {
+            return swBitmap
+        }
+        return try {
+            val hw = swBitmap.copy(Bitmap.Config.HARDWARE, false)
+            if (hw != null) {
+                swBitmap.recycle()
+                hw
+            } else {
+                swBitmap
+            }
+        } catch (_: Throwable) {
+            swBitmap
         }
     }
 
