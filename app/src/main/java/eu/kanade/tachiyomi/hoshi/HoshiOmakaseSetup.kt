@@ -2,9 +2,15 @@ package eu.kanade.tachiyomi.hoshi
 
 import android.content.Context
 import android.util.Log
-import chimahon.anki.AnkiDroidBridge
+import chimahon.HoshiDicts
+import chimahon.anki.AnkiBridgeFactory
+import chimahon.anki.AnkiCardBridge
 import chimahon.anki.HoshiPreset
 import chimahon.anki.LapisPreset
+import chimahon.audio.WordAudioSource
+import chimahon.dictionary.DictionaryCommitter
+import chimahon.dictionary.detectedTypes
+import chimahon.dictionary.scanDictionaryNames
 import chimahon.hoshi.HoshiCardData
 import chimahon.novel.data.FontManager
 import com.yubyf.truetypeparser.TTFFile
@@ -12,14 +18,20 @@ import eu.kanade.tachiyomi.network.NetworkHelper
 import eu.kanade.tachiyomi.network.ProgressListener
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.player.utils.SubtitleFontResolver
+import hoshi.card.setup.SetupAsset
+import hoshi.card.setup.SetupAudioServer
+import hoshi.card.setup.downloadVerified
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import tachiyomi.core.common.preference.PreferenceStore
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
+import java.net.URL
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -37,15 +49,18 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object HoshiOmakaseSetup {
     private const val TAG = "HoshiOmakaseSetup"
     private const val PREF_ANKI_AUTO_CONFIGURED = "pref_hoshi_omakase_anki_done"
+    private const val PREF_DICTS_AUTO_CONFIGURED = "pref_hoshi_omakase_dicts_done"
 
     private val fontDownloadRunning = AtomicBoolean(false)
     private val cardDataBootstrapRunning = AtomicBoolean(false)
+    private val dictsBootstrapRunning = AtomicBoolean(false)
     private val ankiConfigRunning = AtomicBoolean(false)
 
     fun runOnAppCreate(context: Context, scope: CoroutineScope) {
         val appContext = context.applicationContext
         scope.launch(Dispatchers.IO) { ensureJapaneseSubtitleFont(appContext) }
         scope.launch(Dispatchers.IO) { ensureHoshiCardData() }
+        scope.launch(Dispatchers.IO) { ensureCatalogDictionaries(appContext) }
         scope.launch(Dispatchers.IO) { ensureHoshiAnkiConfig(appContext) }
     }
 
@@ -61,6 +76,7 @@ internal object HoshiOmakaseSetup {
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to refresh shared Hoshi card data", e)
             }
+            ensureCatalogDictionaries(appContext)
             ensureHoshiAnkiConfig(appContext)
             if (!FontManager.hasDefaultJpSubtitleFont(appContext)) {
                 ensureJapaneseSubtitleFont(appContext)
@@ -120,6 +136,178 @@ internal object HoshiOmakaseSetup {
         }
     }
 
+    /**
+     * One-time first-run bootstrap of the default dictionaries and word-audio server listed in the
+     * setup catalog (`setup.json`). Never overrides existing user-installed dictionaries or audio
+     * sources.
+     */
+    private suspend fun ensureCatalogDictionaries(context: Context) {
+        val preferenceStore = Injekt.get<PreferenceStore>()
+        val donePref = preferenceStore.getBoolean(PREF_DICTS_AUTO_CONFIGURED, false)
+        if (donePref.get()) return
+        val cardData = Injekt.get<HoshiCardData>()
+        if (!cardData.isAvailable) return
+        if (!dictsBootstrapRunning.compareAndSet(false, true)) return
+        try {
+            if (donePref.get()) return
+            val externalFiles = context.getExternalFilesDir(null) ?: return
+            val dictionariesDir = File(externalFiles, "dictionaries")
+            val existingNames = scanDictionaryNames(dictionariesDir).toSet()
+            val manifest = cardData.fetchSetupManifest()
+
+            manifest.audioServer?.let { server ->
+                ensureCatalogAudioServer(server)
+            }
+
+            if (manifest.dictionaries.isEmpty()) {
+                donePref.set(true)
+                return
+            }
+
+            if (!dictionariesDir.exists() && !dictionariesDir.mkdirs()) {
+                Log.w(TAG, "Could not create dictionaries directory: ${dictionariesDir.absolutePath}")
+                return
+            }
+
+            val baseUrl = URL(cardData.catalogUrl)
+            val workDir = File(context.cacheDir, "hoshi_catalog_dicts").apply { mkdirs() }
+            var allSucceeded = true
+            var importedKanji = false
+
+            for (asset in manifest.dictionaries) {
+                if (asset.isInstalled(existingNames)) continue
+                val imported = importCatalogDictionary(context, cardData, baseUrl, workDir, dictionariesDir, asset)
+                if (imported == null) {
+                    allSucceeded = false
+                } else if (imported.kanjiCount > 0) {
+                    importedKanji = true
+                }
+            }
+
+            if (importedKanji && !FontManager.hasKanjiStrokeFont(context)) {
+                ensureKanjiStrokeFont(context)
+            }
+
+            if (allSucceeded) {
+                workDir.deleteRecursively()
+                donePref.set(true)
+                Log.i(TAG, "Default catalog dictionaries bootstrap complete (${manifest.dictionaries.size} items)")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Auto-setup of catalog dictionaries failed (will retry on next foreground)", e)
+        } finally {
+            dictsBootstrapRunning.set(false)
+        }
+    }
+
+    private fun importCatalogDictionary(
+        context: Context,
+        cardData: HoshiCardData,
+        baseUrl: URL,
+        workDir: File,
+        dictionariesDir: File,
+        asset: SetupAsset,
+    ): chimahon.ImportResult? {
+        val zipFile = File(workDir, asset.file)
+        val tempImportDir = File(workDir, "import_${asset.id.ifBlank { asset.file }}_${System.currentTimeMillis()}")
+        return try {
+            Log.i(TAG, "Downloading default dictionary ${asset.title.ifBlank { asset.file }} (${asset.size} bytes)")
+            downloadVerified(
+                url = URL(baseUrl, asset.file),
+                dest = zipFile,
+                version = asset.installVersion,
+                size = asset.size,
+                expectedSha = asset.sha256,
+                openConnection = cardData::openSetupConnection,
+                onProgress = {},
+            )
+            tempImportDir.mkdirs()
+            val result = HoshiDicts.importDictionary(
+                zipPath = zipFile.absolutePath,
+                outputDir = tempImportDir.absolutePath,
+            )
+            if (!result.success) {
+                Log.w(TAG, "Failed to import catalog dictionary ${asset.file}: ${result.title}")
+                return null
+            }
+            val importedDir = tempImportDir.listFiles()?.firstOrNull { it.isDirectory } ?: return null
+            val title = result.title.ifBlank { asset.title.ifBlank { importedDir.name } }
+            val types = result.detectedTypes()
+            if (types.isEmpty()) {
+                Log.w(TAG, "Catalog dictionary ${asset.file} had no recognizable entry types")
+                return null
+            }
+            val report = DictionaryCommitter.commit(importedDir, dictionariesDir, title, types)
+            Log.i(TAG, "Imported default dictionary '$title' (${report.types.joinToString { it.dirName }})")
+
+            val prefs = Injekt.get<DictionaryPreferences>()
+            val profile = prefs.profileStore.getActiveProfile()
+            val orderList = profile.dictionaryOrder.filter { it.isNotBlank() }
+            if (title !in orderList) {
+                prefs.profileStore.updateProfile(
+                    profile.copy(
+                        dictionaryOrder = orderList + title,
+                        enabledDictionaries = if (profile.enabledDictionaries.isNotEmpty()) {
+                            profile.enabledDictionaries + title
+                        } else {
+                            profile.enabledDictionaries
+                        },
+                    ),
+                )
+            }
+            zipFile.delete()
+            File(workDir, "${zipFile.name}.version").delete()
+            result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Error importing catalog dictionary ${asset.file}", e)
+            null
+        } finally {
+            tempImportDir.deleteRecursively()
+        }
+    }
+
+    private fun ensureKanjiStrokeFont(context: Context) {
+        try {
+            val fontFile = FontManager.getKanjiStrokeFontFile(context)
+            Injekt.get<NetworkHelper>().downloadFileWithResume(
+                url = FontManager.KANJI_STROKE_FONT_URL,
+                outputFile = fontFile,
+                progressListener = object : ProgressListener {
+                    override fun update(bytesRead: Long, contentLength: Long, done: Boolean) = Unit
+                },
+            )
+            Log.i(TAG, "Installed kanji stroke font: ${fontFile.name}")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to download kanji stroke font", e)
+        }
+    }
+
+    private fun ensureCatalogAudioServer(server: SetupAudioServer) {
+        try {
+            val prefs = Injekt.get<DictionaryPreferences>()
+            val raw = prefs.wordAudioSources().get().trim()
+            if (raw.isNotEmpty() && raw != "[]") return
+            val sources = listOf(
+                WordAudioSource(
+                    id = "hoshi_catalog_audio",
+                    name = server.name,
+                    url = server.url,
+                    isEnabled = true,
+                    isDefault = true,
+                    type = WordAudioSource.SourceType.ONLINE,
+                ),
+            )
+            prefs.wordAudioSources().set(Json.encodeToString(sources))
+            Log.i(TAG, "Auto-configured catalog word-audio server: ${server.name}")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to configure catalog audio server", e)
+        }
+    }
+
     private suspend fun ensureHoshiAnkiConfig(context: Context) {
         val preferenceStore = Injekt.get<PreferenceStore>()
         val donePref = preferenceStore.getBoolean(PREF_ANKI_AUTO_CONFIGURED, false)
@@ -127,9 +315,9 @@ internal object HoshiOmakaseSetup {
         if (!ankiConfigRunning.compareAndSet(false, true)) return
         try {
             if (donePref.get()) return
-            val bridge = AnkiDroidBridge(context)
-            if (!bridge.isAnkiDroidInstalled() || !bridge.hasPermission()) {
-                // Leave donePref false so we auto-configure as soon as permission is granted.
+            val bridge = AnkiBridgeFactory.create(context)
+            if (!bridge.isAvailable() || !bridge.hasPermission()) {
+                // Leave donePref false so we auto-configure as soon as AnkiDroid or AnkiConnect is ready.
                 return
             }
             val modelName = bridge.ensureHoshiModelName()
@@ -179,7 +367,7 @@ internal object HoshiOmakaseSetup {
         }
     }
 
-    private suspend fun pickInitialDeck(bridge: AnkiDroidBridge): String {
+    private suspend fun pickInitialDeck(bridge: AnkiCardBridge): String {
         val decks = bridge.deckNames()
         decks.firstOrNull { it.equals("Default", ignoreCase = true) }?.let { return it }
         return bridge.ensureDefaultDeckName().ifBlank { decks.firstOrNull().orEmpty() }

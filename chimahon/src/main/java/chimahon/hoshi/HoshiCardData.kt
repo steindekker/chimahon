@@ -14,7 +14,10 @@ import hoshi.card.setup.HoshiCardInstallStep
 import hoshi.card.setup.HoshiCardInstaller
 import hoshi.card.setup.SetupCatalogClient
 import hoshi.card.setup.SetupFailure
+import hoshi.card.setup.SetupManifest
 import hoshi.card.setup.SetupServerConnections
+import java.net.HttpURLConnection
+import java.net.URL
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -92,6 +95,12 @@ class HoshiCardData(
     /** Whether this build has a setup server to download from. */
     val isAvailable: Boolean
         get() = catalogUrl.isNotBlank()
+
+    /** Reads the setup catalog (`setup.json`) using the build's catalog URL and token. */
+    fun fetchSetupManifest(): SetupManifest = SetupCatalogClient(catalogUrl, connections::open).manifest()
+
+    /** Opens an authenticated connection to the setup server (token sent only to the catalog host). */
+    fun openSetupConnection(url: URL): HttpURLConnection = connections.open(url)
 
     val packInfo: StateFlow<PackInfo?> = pack.info
     val sentenceModelInstalled: StateFlow<Boolean> = sentenceModel.installed
