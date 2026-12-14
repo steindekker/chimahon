@@ -3,6 +3,7 @@ package chimahon.upscaler
 import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 /**
@@ -30,6 +31,8 @@ object MangaTextDetector {
     private val lock = Any()
 
     fun isModelAvailable(context: Context): Boolean {
+        HostAcceleratorClient.init(context)
+        if (HostAcceleratorClient.isAvailableForDetect()) return true
         val dir = File(context.applicationContext.filesDir, PADDLE_DIR)
         return File(dir, DET_PARAM).let { it.isFile && it.length() > 0L } &&
             File(dir, DET_BIN).let { it.isFile && it.length() > 0L }
@@ -46,7 +49,8 @@ object MangaTextDetector {
         val bin = File(dir, DET_BIN)
         if (!param.isFile || !bin.isFile) return false
 
-        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
+        val maxThreads = if (HostAcceleratorClient.isX86Environment()) 8 else 6
+        val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, maxThreads)
         initialized = nativeInit(param.absolutePath, bin.absolutePath, threads)
         initialized
     }
@@ -58,34 +62,58 @@ object MangaTextDetector {
         thresh: Float = 0.15f,
         boxThresh: Float = 0.25f,
         unclipRatio: Float = 1.40f,
-    ): List<DetectedBox> = synchronized(lock) {
-        if (!ensureInit(context)) return emptyList()
-
-        val software = if (bitmap.config == Bitmap.Config.ARGB_8888) {
-            bitmap
-        } else {
-            bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return emptyList()
+    ): List<DetectedBox> {
+        HostAcceleratorClient.init(context)
+        if (HostAcceleratorClient.isAvailableForDetect()) {
+            val encoded = ByteArrayOutputStream().use { out ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                out.toByteArray()
+            }
+            val hostMaxSide = maxOf(maxSideLen, 1536)
+            val remote = HostAcceleratorClient.detectBoxes(
+                imageBytes = encoded,
+                maxSideLen = hostMaxSide,
+                thresh = thresh,
+                boxThresh = boxThresh,
+                unclipRatio = unclipRatio,
+            )
+            if (remote != null) return remote
         }
-        val raw = try {
-            nativeDetect(software, maxSideLen, thresh, boxThresh, unclipRatio)
-        } finally {
-            if (software !== bitmap) software.recycle()
-        } ?: return emptyList()
 
-        val count = raw.size / 5
-        if (count == 0) return emptyList()
-        buildList(count) {
-            for (i in 0 until count) {
-                val base = i * 5
-                add(
-                    DetectedBox(
-                        left = raw[base].toDouble(),
-                        top = raw[base + 1].toDouble(),
-                        right = raw[base + 2].toDouble(),
-                        bottom = raw[base + 3].toDouble(),
-                        isVertical = raw[base + 4] > 0.5f,
-                    ),
-                )
+        return synchronized(lock) {
+            if (!ensureInit(context)) return emptyList()
+
+            val effectiveMaxSide = if (NativeUpscaler.isDiscreteDesktopGpu()) {
+                maxOf(maxSideLen, 1536)
+            } else {
+                maxSideLen
+            }
+            val software = if (bitmap.config == Bitmap.Config.ARGB_8888) {
+                bitmap
+            } else {
+                bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return emptyList()
+            }
+            val raw = try {
+                nativeDetect(software, effectiveMaxSide, thresh, boxThresh, unclipRatio)
+            } finally {
+                if (software !== bitmap) software.recycle()
+            } ?: return emptyList()
+
+            val count = raw.size / 5
+            if (count == 0) return emptyList()
+            buildList(count) {
+                for (i in 0 until count) {
+                    val base = i * 5
+                    add(
+                        DetectedBox(
+                            left = raw[base].toDouble(),
+                            top = raw[base + 1].toDouble(),
+                            right = raw[base + 2].toDouble(),
+                            bottom = raw[base + 3].toDouble(),
+                            isVertical = raw[base + 4] > 0.5f,
+                        ),
+                    )
+                }
             }
         }
     }

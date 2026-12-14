@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "gpu.h"
+#include "gpu_context.h"
 #include "net.h"
 #include "pipelinecache.h"
 
@@ -29,11 +30,77 @@
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 
+namespace chimahon_gpu {
+
+namespace {
+std::once_flag g_gpu_init_flag;
+GpuProfile g_gpu_profile{};
+ncnn::PipelineCache* g_pipeline_cache = nullptr;
+} // namespace
+
+const GpuProfile& ensure_gpu_initialized() {
+    std::call_once(g_gpu_init_flag, []() {
+        const int rc = ncnn::create_gpu_instance();
+        const int count = (rc == 0) ? ncnn::get_gpu_count() : 0;
+        if (rc == 0 && count > 0) {
+            int best_idx = ncnn::get_default_gpu_index();
+            if (best_idx < 0 || best_idx >= count) {
+                best_idx = 0;
+            }
+            // Prefer a discrete desktop GPU (type == 0) or NVIDIA vendor (0x10de) when multiple
+            // Vulkan devices are exposed (e.g. desktop hybrid graphics or Venus passthrough).
+            uint32_t best_score = 0;
+            bool found_discrete = false;
+            for (int i = 0; i < count; ++i) {
+                const ncnn::GpuInfo& info = ncnn::get_gpu_info(i);
+                const bool is_discrete = (info.type() == 0) || (info.vendor_id() == kVendorNvidia);
+                const uint32_t score = info.rough_score();
+                if (is_discrete && (!found_discrete || score > best_score)) {
+                    best_idx = i;
+                    best_score = score;
+                    found_discrete = true;
+                }
+            }
+
+            const ncnn::GpuInfo& chosen = ncnn::get_gpu_info(best_idx);
+            g_gpu_profile.vulkan_available = true;
+            g_gpu_profile.device_index = best_idx;
+            g_gpu_profile.device_type = chosen.type();
+            g_gpu_profile.vendor_id = chosen.vendor_id();
+            g_gpu_profile.is_adreno = (chosen.vendor_id() == kVendorQualcomm);
+            g_gpu_profile.is_discrete_desktop =
+                !g_gpu_profile.is_adreno &&
+                ((chosen.type() == 0) || (chosen.vendor_id() == kVendorNvidia));
+            g_gpu_profile.support_cooperative_matrix = chosen.support_cooperative_matrix();
+            g_pipeline_cache = new ncnn::PipelineCache(ncnn::get_gpu_device(best_idx));
+
+            LOGI(
+                "Vulkan GPU initialized (count=%d, idx=%d, name=%s, type=%d, vendor=0x%04x, desktop=%d, coopmat=%d)",
+                count,
+                best_idx,
+                chosen.device_name(),
+                chosen.type(),
+                chosen.vendor_id(),
+                g_gpu_profile.is_discrete_desktop ? 1 : 0,
+                g_gpu_profile.support_cooperative_matrix ? 1 : 0
+            );
+        } else {
+            g_gpu_profile.vulkan_available = false;
+            LOGI("Vulkan GPU unavailable (rc=%d, count=%d); using CPU fallback", rc, count);
+        }
+    });
+    return g_gpu_profile;
+}
+
+ncnn::PipelineCache* get_pipeline_cache() {
+    ensure_gpu_initialized();
+    return g_pipeline_cache;
+}
+
+} // namespace chimahon_gpu
+
 namespace {
 
-std::once_flag g_gpu_init_flag;
-bool g_vulkan_available = false;
-ncnn::PipelineCache* g_pipeline_cache = nullptr;
 std::atomic<bool> g_ui_busy{false};
 std::atomic<int64_t> g_cancel_generation{0};
 std::atomic<int64_t> g_cancelled_request_id{0};
@@ -71,20 +138,6 @@ inline uint8_t linear_to_srgb_u8(float lin) {
 inline bool is_cancelled(int64_t expected_generation, int64_t request_id) {
     return g_cancel_generation.load(std::memory_order_acquire) > expected_generation ||
            (request_id != 0 && g_cancelled_request_id.load(std::memory_order_acquire) == request_id);
-}
-
-void ensure_gpu_initialized() {
-    std::call_once(g_gpu_init_flag, []() {
-        int rc = ncnn::create_gpu_instance();
-        if (rc == 0 && ncnn::get_gpu_count() > 0) {
-            g_vulkan_available = true;
-            g_pipeline_cache = new ncnn::PipelineCache(ncnn::get_gpu_device(0));
-            LOGI("Vulkan GPU initialized (count=%d)", ncnn::get_gpu_count());
-        } else {
-            g_vulkan_available = false;
-            LOGI("Vulkan GPU unavailable (rc=%d, count=%d); using CPU fallback", rc, ncnn::get_gpu_count());
-        }
-    });
 }
 
 struct UpscalerContext {
@@ -151,7 +204,7 @@ Java_chimahon_upscaler_NativeUpscaler_nativeCreate(
     const char* in_blob = env->GetStringUTFChars(jInputBlob, nullptr);
     const char* out_blob = env->GetStringUTFChars(jOutputBlob, nullptr);
 
-    ensure_gpu_initialized();
+    const auto& gpu = chimahon_gpu::ensure_gpu_initialized();
 
     auto* ctx = new UpscalerContext();
     ctx->scale = scale;
@@ -161,21 +214,33 @@ Java_chimahon_upscaler_NativeUpscaler_nativeCreate(
     std::snprintf(ctx->input_blob, sizeof(ctx->input_blob), "%s", in_blob);
     std::snprintf(ctx->output_blob, sizeof(ctx->output_blob), "%s", out_blob);
 
-    ctx->use_vulkan = g_vulkan_available;
+    ctx->use_vulkan = gpu.vulkan_available;
     ctx->net.opt.use_vulkan_compute = ctx->use_vulkan;
     ctx->net.opt.use_fp16_packed = true;
     ctx->net.opt.use_fp16_storage = true;
     ctx->net.opt.use_fp16_arithmetic = ctx->use_vulkan;
     ctx->net.opt.use_int8_storage = false;
-    // Disable cooperative matrix & shader local memory to avoid 60s+ SPIR-V shader
-    // compilation stalls on Adreno 8xx Vulkan drivers.
-    ctx->net.opt.use_cooperative_matrix = false;
-    ctx->net.opt.use_shader_local_memory = false;
+    if (gpu.is_discrete_desktop) {
+        // Discrete desktop GPUs (e.g. NVIDIA Vulkan) compile SPIR-V quickly and benefit
+        // from shared/local memory and cooperative matrix paths.
+        ctx->net.opt.use_shader_local_memory = true;
+        ctx->net.opt.use_cooperative_matrix = gpu.support_cooperative_matrix;
+    } else {
+        // Keep cooperative matrix & shader local memory disabled on mobile GPUs (especially
+        // Adreno 8xx) to avoid 60s+ SPIR-V shader compilation stalls.
+        ctx->net.opt.use_cooperative_matrix = false;
+        ctx->net.opt.use_shader_local_memory = false;
+    }
+#if defined(__x86_64__)
+    const int hw_threads = static_cast<int>(std::thread::hardware_concurrency());
+    ctx->net.opt.num_threads = std::clamp(hw_threads / 2, 4, 8);
+#else
     ctx->net.opt.num_threads = 4;
+#endif
     if (ctx->use_vulkan) {
-        ctx->net.set_vulkan_device(0);
-        if (g_pipeline_cache != nullptr) {
-            ctx->net.opt.pipeline_cache = g_pipeline_cache;
+        ctx->net.set_vulkan_device(gpu.device_index);
+        if (auto* cache = chimahon_gpu::get_pipeline_cache()) {
+            ctx->net.opt.pipeline_cache = cache;
         }
     }
 
@@ -965,6 +1030,25 @@ Java_chimahon_upscaler_NativeUpscaler_nativeCancelRequest(
            !g_cancelled_request_id.compare_exchange_weak(
                cur, target, std::memory_order_acq_rel, std::memory_order_acquire)) {
     }
+}
+
+extern "C" JNIEXPORT jintArray JNICALL
+Java_chimahon_upscaler_NativeUpscaler_nativeGetGpuProfile(
+    JNIEnv* env,
+    jobject /* thiz */
+) {
+    const auto& gpu = chimahon_gpu::ensure_gpu_initialized();
+    jint vals[4] = {
+        gpu.vulkan_available ? 1 : 0,
+        static_cast<jint>(gpu.device_type),
+        static_cast<jint>(gpu.vendor_id),
+        gpu.is_discrete_desktop ? 1 : 0,
+    };
+    jintArray out = env->NewIntArray(4);
+    if (out) {
+        env->SetIntArrayRegion(out, 0, 4, vals);
+    }
+    return out;
 }
 
 extern "C" JNIEXPORT void JNICALL

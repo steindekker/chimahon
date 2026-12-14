@@ -14,6 +14,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import chimahon.upscaler.HostAcceleratorClient
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.tachiyomi.data.ocr.ModelDownloader
 import eu.kanade.tachiyomi.data.panel.PanelModelDownloader
@@ -28,7 +29,12 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
 
-private data class OcrModelStatus(val installed: Boolean, val bytes: Long, val version: String?)
+private data class OcrModelStatus(
+    val installed: Boolean,
+    val bytes: Long,
+    val version: String?,
+    val hostAcceleratorLabel: String? = null,
+)
 
 @Composable
 internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
@@ -61,10 +67,13 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
                 val paddleBytes = File(context.filesDir, "paddle_ocr").walkTopDown().filter { it.isFile }.sumOf { it.length() }
                 val hayaiBytes = ocr.hayaiDiskBytes()
                 val panelBytes = File(context.filesDir, "panel_detector").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                HostAcceleratorClient.init(context)
+                val hostCaps = HostAcceleratorClient.capabilities()
+                val hayaiHostLabel = hostCaps?.takeIf { it.hayaiOcr }?.let { "Host GPU (${it.gpuName})" }
                 listOf(
                     OcrModelStatus(ocr.isDownloaded, lensBytes, ocr.lensVersionInstalled),
                     OcrModelStatus(ocr.isPaddleDownloaded, paddleBytes, ocr.paddleVersionInstalled),
-                    OcrModelStatus(ocr.isHayaiDownloaded, hayaiBytes, "2.7"),
+                    OcrModelStatus(ocr.isHayaiDownloaded, hayaiBytes, "2.7", hayaiHostLabel),
                     OcrModelStatus(panel.isDownloaded, panelBytes, null),
                 )
             }
@@ -133,6 +142,7 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
         val status = statuses.getOrNull(index)
         val state = when {
             status == null -> "Checking…"
+            status.hostAcceleratorLabel != null -> "Active via ${status.hostAcceleratorLabel}"
             status.installed -> "Installed${status.version?.let { " v$it" }.orEmpty()}"
             status.bytes > 0 -> "Incomplete download"
             else -> "Not downloaded"

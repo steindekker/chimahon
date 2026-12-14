@@ -7,7 +7,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.util.Log
+import chimahon.upscaler.HostAcceleratorClient
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
 import java.nio.ByteBuffer
@@ -36,11 +38,16 @@ class HayaiOcrEngine(
     context: Context,
 ) : Closeable {
 
-    private val appContext = context.applicationContext
+    private val appContext = context.applicationContext.also {
+        HostAcceleratorClient.init(it)
+    }
     private val lock = Any()
 
     @Volatile
     private var initialized = false
+
+    @Volatile
+    private var usingHostAccelerator = false
 
     private var ortEnv: OrtEnvironment? = null
     private var prefillSession: OrtSession? = null
@@ -78,12 +85,19 @@ class HayaiOcrEngine(
         return null
     }
 
-    fun isModelAvailable(): Boolean = findModelDir() != null
+    fun isModelAvailable(): Boolean =
+        HostAcceleratorClient.isAvailableForHayaiOcr() || findModelDir() != null
 
     fun isInitialized(): Boolean = initialized
 
     fun init(): Boolean = synchronized(lock) {
         if (initialized) return true
+        if (HostAcceleratorClient.isAvailableForHayaiOcr()) {
+            usingHostAccelerator = true
+            initialized = true
+            Log.i(TAG, "Hayai OCR v2.7 using host GPU accelerator (CUDA FP16)")
+            return true
+        }
         val modelDir = findModelDir()
         if (modelDir == null) {
             Log.w(TAG, "Hayai OCR models not found in ${searchDirs().joinToString { it.absolutePath }}")
@@ -157,6 +171,14 @@ class HayaiOcrEngine(
         maxNewTokens: Int = DEFAULT_MAX_NEW_TOKENS,
     ): String = synchronized(lock) {
         if (!initialized && !init()) return ""
+        if (usingHostAccelerator) {
+            val remote = recognizeCropsViaHost(listOf(bitmap), maxPatches, maxNewTokens)
+            if (remote != null) return remote.firstOrNull().orEmpty()
+            // Host dropped out; try initializing local ORT if available
+            usingHostAccelerator = false
+            initialized = false
+            if (!init() || usingHostAccelerator) return ""
+        }
         val results = runBatchLocked(listOf(bitmap), maxPatches, maxNewTokens)
         results.firstOrNull().orEmpty()
     }
@@ -169,10 +191,23 @@ class HayaiOcrEngine(
         bitmaps: List<Bitmap>,
         maxPatches: Int? = null,
         maxNewTokens: Int = DEFAULT_MAX_NEW_TOKENS,
-        batchSize: Int = DEFAULT_BATCH_SIZE,
+        batchSize: Int = defaultBatchSize(),
     ): List<String> = synchronized(lock) {
         if (bitmaps.isEmpty()) return emptyList()
         if (!initialized && !init()) return List(bitmaps.size) { "" }
+
+        if (usingHostAccelerator) {
+            val t0 = SystemClock.elapsedRealtime()
+            val remote = recognizeCropsViaHost(bitmaps, maxPatches, maxNewTokens)
+            if (remote != null) {
+                val dt = SystemClock.elapsedRealtime() - t0
+                Log.i(TAG, "Host Hayai recognizeCrops(${bitmaps.size}) done in ${dt}ms (${dt / bitmaps.size}ms/crop)")
+                return remote
+            }
+            usingHostAccelerator = false
+            initialized = false
+            if (!init() || usingHostAccelerator) return List(bitmaps.size) { "" }
+        }
 
         val t0 = SystemClock.elapsedRealtime()
         if (bitmaps.size == 1 || maxPatches != null) {
@@ -683,6 +718,26 @@ class HayaiOcrEngine(
             .asFloatBuffer()
     }
 
+    private fun recognizeCropsViaHost(
+        bitmaps: List<Bitmap>,
+        maxPatches: Int?,
+        maxNewTokens: Int,
+    ): List<String>? {
+        val encoded = ArrayList<ByteArray>(bitmaps.size)
+        for (bmp in bitmaps) {
+            val bytes = ByteArrayOutputStream().use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                out.toByteArray()
+            }
+            encoded.add(bytes)
+        }
+        return HostAcceleratorClient.recognizeHayaiCrops(
+            encodedCrops = encoded,
+            maxPatches = maxPatches,
+            maxNewTokens = maxNewTokens,
+        )
+    }
+
     private fun destroyLocked() {
         runCatching { prefillSession?.close() }
         runCatching { decodeSession?.close() }
@@ -691,6 +746,7 @@ class HayaiOcrEngine(
         tokenizer = null
         posGrid = FloatArray(0)
         posEmbedCache.clear()
+        usingHostAccelerator = false
         initialized = false
     }
 
@@ -704,13 +760,19 @@ class HayaiOcrEngine(
 
     private fun detectOptimalThreads(): Int {
         val total = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
-        // On Snapdragon 8 Elite / Fold 8 (8 big Oryon cores), 6 threads saturates FP16 GEMM
+        // Desktop multi-core CPUs (12+ logical threads) benefit from up to 10 threads;
+        // on Snapdragon 8 Elite / Fold 8 (8 big Oryon cores), 6 threads saturates FP16 GEMM
         // without thermal throttling or scheduler contention.
         return when {
+            total >= 12 -> (total / 2).coerceAtMost(10)
             total >= 8 -> 6
             total >= 6 -> 4
             else -> (total / 2).coerceAtLeast(1)
         }
+    }
+
+    private fun defaultBatchSize(): Int {
+        return if (Runtime.getRuntime().availableProcessors() >= 12) 4 else DEFAULT_BATCH_SIZE
     }
 
     companion object {

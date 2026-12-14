@@ -44,6 +44,7 @@ android {
 
 dependencies {
     implementation(project(":chimahon"))
+    implementation(project(":chimahon-upscaler"))
     implementation(project(":presentation-core"))
     implementation(project(":domain"))
 

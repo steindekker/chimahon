@@ -1,6 +1,7 @@
 package eu.kanade.presentation.more.settings.screen
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -10,6 +11,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import chimahon.upscaler.HostAcceleratorClient
 import chimahon.upscaler.UpscalerModel
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderBottomButton
@@ -24,7 +26,9 @@ import eu.kanade.tachiyomi.util.system.toast
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableMap
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import logcat.LogPriority
 import tachiyomi.core.common.util.lang.launchNonCancellable
 import tachiyomi.core.common.util.lang.withUIContext
@@ -130,8 +134,45 @@ object SettingsReaderScreen : SearchableSettings {
 
     @Composable
     private fun getDisplayGroup(readerPreferences: ReaderPreferences): Preference.PreferenceGroup {
+        val context = LocalContext.current
         val fullscreenPref = readerPreferences.fullscreen()
         val fullscreen by fullscreenPref.collectAsState()
+        val selectedUpscaler by readerPreferences.imageUpscalerModel().collectAsState()
+        val isDesktopHost = remember { HostAcceleratorClient.isX86Environment() }
+        var hostCaps by remember { mutableStateOf<HostAcceleratorClient.Capabilities?>(null) }
+        LaunchedEffect(isDesktopHost) {
+            if (isDesktopHost) {
+                hostCaps = withContext(Dispatchers.IO) {
+                    HostAcceleratorClient.init(context)
+                    HostAcceleratorClient.capabilities()
+                }
+            }
+        }
+        val hostHoshiOnly = isDesktopHost &&
+            hostCaps?.upscale == true &&
+            hostCaps?.models == setOf(UpscalerModel.HOSHI_RESUNET_2X.name)
+        val allUpscalerEntries = linkedMapOf(
+            UpscalerModel.OFF to stringResource(MR.strings.pref_image_upscaler_off),
+            UpscalerModel.HOSHI_RESUNET_2X to if (isDesktopHost || hostCaps?.upscale == true) {
+                "Hoshi Kanji v5.1 Pro 2x (Host GPU)"
+            } else {
+                stringResource(MR.strings.pref_image_upscaler_hoshi_resunet)
+            },
+            UpscalerModel.MANGAJANAI_1200P_2X to stringResource(MR.strings.pref_image_upscaler_mangajanai),
+            UpscalerModel.ILLUSTRATIONJANAI_V3_2X to stringResource(MR.strings.pref_image_upscaler_illustrationjanai),
+            UpscalerModel.MANGAJANAI_SPAN96_2X to stringResource(MR.strings.pref_image_upscaler_mangajanai_span96),
+            UpscalerModel.MANGAJANAI_SPAN48_2X to stringResource(MR.strings.pref_image_upscaler_mangajanai_span48),
+            UpscalerModel.ANIMEJANAI_V3_SHARP_2X to stringResource(MR.strings.pref_image_upscaler_animejanai),
+            UpscalerModel.REALCUGAN_PRO_2X to stringResource(MR.strings.pref_image_upscaler_realcugan),
+            UpscalerModel.REALESRGAN_ANIME_2X to stringResource(MR.strings.pref_image_upscaler_realesrgan),
+        )
+        val upscalerEntries = if (hostHoshiOnly) {
+            allUpscalerEntries.filterKeys {
+                it == UpscalerModel.OFF || it == UpscalerModel.HOSHI_RESUNET_2X || it == selectedUpscaler
+            }.toImmutableMap()
+        } else {
+            allUpscalerEntries.toImmutableMap()
+        }
         return Preference.PreferenceGroup(
             title = stringResource(MR.strings.pref_category_display),
             preferenceItems = persistentListOf(
@@ -154,17 +195,7 @@ object SettingsReaderScreen : SearchableSettings {
                 ),
                 Preference.PreferenceItem.ListPreference(
                     preference = readerPreferences.imageUpscalerModel(),
-                    entries = persistentMapOf(
-                        UpscalerModel.OFF to stringResource(MR.strings.pref_image_upscaler_off),
-                        UpscalerModel.HOSHI_RESUNET_2X to stringResource(MR.strings.pref_image_upscaler_hoshi_resunet),
-                        UpscalerModel.MANGAJANAI_1200P_2X to stringResource(MR.strings.pref_image_upscaler_mangajanai),
-                        UpscalerModel.ILLUSTRATIONJANAI_V3_2X to stringResource(MR.strings.pref_image_upscaler_illustrationjanai),
-                        UpscalerModel.MANGAJANAI_SPAN96_2X to stringResource(MR.strings.pref_image_upscaler_mangajanai_span96),
-                        UpscalerModel.MANGAJANAI_SPAN48_2X to stringResource(MR.strings.pref_image_upscaler_mangajanai_span48),
-                        UpscalerModel.ANIMEJANAI_V3_SHARP_2X to stringResource(MR.strings.pref_image_upscaler_animejanai),
-                        UpscalerModel.REALCUGAN_PRO_2X to stringResource(MR.strings.pref_image_upscaler_realcugan),
-                        UpscalerModel.REALESRGAN_ANIME_2X to stringResource(MR.strings.pref_image_upscaler_realesrgan),
-                    ),
+                    entries = upscalerEntries,
                     title = stringResource(MR.strings.pref_image_upscaler),
                 ),
                 Preference.PreferenceItem.SwitchPreference(

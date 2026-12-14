@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import chimahon.dictionary.hasNewerRevision
+import chimahon.upscaler.HostAcceleratorClient
 import com.hippo.unifile.UniFile
 import eu.kanade.tachiyomi.data.model.ModelBundleInstaller
 import eu.kanade.tachiyomi.data.model.ModelVersionResolver
@@ -237,7 +238,11 @@ class ModelDownloader(
 
     fun triggerHayaiDownload(force: Boolean = false) {
         if (isHayaiDownloaded && !force) return
+        HostAcceleratorClient.init(context)
         scope.launch {
+            if (!force && HostAcceleratorClient.isAvailableForHayaiOcr()) {
+                return@launch
+            }
             downloadWithNotifications(
                 progressText = "Downloading Hayai OCR v2.7 (~255 MB)...",
                 successText = "Hayai OCR v2.7 models ready",

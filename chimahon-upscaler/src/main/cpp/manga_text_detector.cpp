@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "gpu.h"
+#include "gpu_context.h"
 #include "net.h"
 
 #define DET_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "MangaTextDetector", __VA_ARGS__)
@@ -178,14 +179,28 @@ Java_chimahon_upscaler_MangaTextDetector_nativeInit(
     g_det.usingVulkan = false;
 
     const auto t0 = std::chrono::steady_clock::now();
-    const bool hasGpu = ncnn::get_gpu_count() > 0;
+    const auto& gpu = chimahon_gpu::ensure_gpu_initialized();
+    const bool hasGpu = gpu.vulkan_available;
 
     g_det.net.opt.use_vulkan_compute = hasGpu;
     g_det.net.opt.use_fp16_packed = true;
     g_det.net.opt.use_fp16_storage = true;
     g_det.net.opt.use_fp16_arithmetic = true;
     g_det.net.opt.use_packing_layout = true;
+    if (gpu.is_discrete_desktop) {
+        g_det.net.opt.use_shader_local_memory = true;
+        g_det.net.opt.use_cooperative_matrix = gpu.support_cooperative_matrix;
+    } else {
+        g_det.net.opt.use_shader_local_memory = false;
+        g_det.net.opt.use_cooperative_matrix = false;
+    }
     g_det.net.opt.num_threads = std::max(1, static_cast<int>(numThreads));
+    if (hasGpu) {
+        g_det.net.set_vulkan_device(gpu.device_index);
+        if (auto* cache = chimahon_gpu::get_pipeline_cache()) {
+            g_det.net.opt.pipeline_cache = cache;
+        }
+    }
 
     if (g_det.net.load_param(paramPath.c_str()) != 0 || g_det.net.load_model(binPath.c_str()) != 0) {
         DET_LOGE("Failed to load manga_det model from %s", paramPath.c_str());

@@ -104,7 +104,21 @@ internal object NativeUpscaler {
 
     external fun nativeCancelRequest(requestId: Long)
 
+    external fun nativeGetGpuProfile(): IntArray?
+
     external fun nativeDestroy(handle: Long)
+
+    @Volatile
+    private var cachedDiscreteDesktop: Boolean? = null
+
+    fun isDiscreteDesktopGpu(): Boolean {
+        cachedDiscreteDesktop?.let { return it }
+        if (!isLoaded) return false
+        val profile = runCatching { nativeGetGpuProfile() }.getOrNull()
+        val discrete = profile != null && profile.size >= 4 && profile[0] == 1 && profile[3] == 1
+        cachedDiscreteDesktop = discrete
+        return discrete
+    }
 }
 
 enum class UpscalePriority {
@@ -122,9 +136,24 @@ object MangaUpscaler {
     private const val TAG = "ChimahonUpscaler"
     private const val CACHE_DIR_NAME = "upscaled_pages"
     private const val CACHE_GEN = "v5_1_final"
-    private const val MAX_CACHE_BYTES = 512L * 1024L * 1024L // 512 MB Hybrid WebP LRU cache
-    private const val MAX_SPREAD_WIDTH = 2600 // Fold 8 unfolded dual-page spread support
-    private const val MAX_INPUT_PIXELS = 9_000_000L
+    private const val MAX_CACHE_BYTES_MOBILE = 512L * 1024L * 1024L // 512 MB Hybrid WebP LRU cache
+    private const val MAX_CACHE_BYTES_DESKTOP = 2L * 1024L * 1024L * 1024L // 2 GB desktop LRU cache
+    private const val MAX_SPREAD_WIDTH_MOBILE = 2600 // Fold 8 unfolded dual-page spread support
+    private const val MAX_SPREAD_WIDTH_DESKTOP = 5120
+    private const val MAX_INPUT_WIDTH_DESKTOP = 3840
+    private const val MAX_INPUT_PIXELS_MOBILE = 9_000_000L
+    private const val MAX_INPUT_PIXELS_DESKTOP = 20_000_000L
+    private const val DESKTOP_VULKAN_TILE_SIZE = 1024
+
+    private fun isDesktopProfile(): Boolean {
+        return HostAcceleratorClient.isAvailableForUpscale() ||
+            (nativeLibraryTouched && NativeUpscaler.isDiscreteDesktopGpu()) ||
+            HostAcceleratorClient.isX86Environment()
+    }
+
+    private fun maxCacheBytes(): Long {
+        return if (isDesktopProfile()) MAX_CACHE_BYTES_DESKTOP else MAX_CACHE_BYTES_MOBILE
+    }
 
     private val upscalerDispatcher = Executors.newSingleThreadExecutor { runnable ->
         Thread({
@@ -209,11 +238,16 @@ object MangaUpscaler {
      */
     suspend fun warmUp(context: Context, model: UpscalerModel) {
         if (model == UpscalerModel.OFF) return
+        HostAcceleratorClient.init(context)
         currentCoroutineContext().ensureActive()
         val expectedGeneration = cancelGeneration.get()
         withContext(upscalerDispatcher) {
             currentCoroutineContext().ensureActive()
             if (cancelGeneration.get() != expectedGeneration) return@withContext
+            if (HostAcceleratorClient.isAvailableForUpscale()) {
+                // Host GPU daemon handles inference; skip loading local NCNN/QNN weights.
+                return@withContext
+            }
             if (!NativeUpscaler.isLoaded) return@withContext
             mutex.withLock {
                 currentCoroutineContext().ensureActive()
@@ -308,6 +342,7 @@ object MangaUpscaler {
         priority: UpscalePriority = UpscalePriority.VISIBLE,
     ): Bitmap? {
         if (model == UpscalerModel.OFF) return null
+        HostAcceleratorClient.init(context)
         currentCoroutineContext().ensureActive()
         val expectedGeneration = cancelGeneration.get()
 
@@ -401,6 +436,7 @@ object MangaUpscaler {
         priority: UpscalePriority = UpscalePriority.VISIBLE,
     ): ByteArray? {
         if (model == UpscalerModel.OFF) return null
+        HostAcceleratorClient.init(context)
         currentCoroutineContext().ensureActive()
         val expectedGeneration = cancelGeneration.get()
 
@@ -431,6 +467,45 @@ object MangaUpscaler {
                 if (cacheFile != null && cacheFile.isFile && cacheFile.length() > 0L) {
                     cacheFile.setLastModified(System.currentTimeMillis())
                     return@withContext runCatching { cacheFile.readBytes() }.getOrNull()
+                }
+
+                // Fast host GPU path: host upscales AND encodes hybrid WebP directly via native libwebp.
+                if (HostAcceleratorClient.isAvailableForUpscale() &&
+                    fitsInputLimits(inputBytes, maxInputWidth, desktop = true)
+                ) {
+                    val hostWebp = HostAcceleratorClient.upscaleToWebp(inputBytes, model.name)
+                    if (hostWebp != null) {
+                        if (!currentCoroutineContext().isActive ||
+                            cancelGeneration.get() != expectedGeneration ||
+                            (!isVisible && pendingVisibleCount.value > 0)
+                        ) {
+                            return@withContext null
+                        }
+                        if (cacheFile != null && cancelGeneration.get() == expectedGeneration) {
+                            runCatching {
+                                cacheFile.parentFile?.mkdirs()
+                                val tmp = File(cacheFile.parentFile, "${cacheFile.name}.tmp")
+                                tmp.writeBytes(hostWebp)
+                                tmp.renameTo(cacheFile)
+                                trimCacheIfNeeded(cacheFile.parentFile!!)
+                            }
+                        }
+                        return@withContext hostWebp
+                    }
+                    if (shouldSkipLocalFallbackForHostBwOnly(
+                            requestedModel = model,
+                            hostAvailableForUpscale = HostAcceleratorClient.isAvailableForUpscale(),
+                            hostSupportsColorFallback = HostAcceleratorClient.supportsUpscalerModel(
+                                UpscalerModel.REALESRGAN_ANIME_2X.name,
+                            ),
+                        )
+                    ) {
+                        Log.d(
+                            TAG,
+                            "Host GPU advertises ${model.name} without color fallback; leaving color page untouched",
+                        )
+                        return@withContext null
+                    }
                 }
 
                 val result = runUpscaleNative(
@@ -520,19 +595,57 @@ object MangaUpscaler {
 
         if (isAborted()) return null
 
+        val useHost = HostAcceleratorClient.isAvailableForUpscale()
+        val desktop = useHost || NativeUpscaler.isDiscreteDesktopGpu() || HostAcceleratorClient.isX86Environment()
+
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(inputBytes, 0, inputBytes.size, bounds)
         val width = bounds.outWidth
         val height = bounds.outHeight
         if (width <= 0 || height <= 0) return null
 
-        // Allow Fold 8 unfolded dual-page spreads (landscape wide images) up to MAX_SPREAD_WIDTH
-        val effectiveMaxWidth = if (width > height) maxOf(maxInputWidth, MAX_SPREAD_WIDTH) else maxInputWidth
+        // Allow Fold 8 unfolded dual-page spreads (and 4K/5K spreads on desktop GPUs)
+        val baseMaxWidth = if (desktop) maxOf(maxInputWidth, MAX_INPUT_WIDTH_DESKTOP) else maxInputWidth
+        val spreadCap = if (desktop) MAX_SPREAD_WIDTH_DESKTOP else MAX_SPREAD_WIDTH_MOBILE
+        val pixelCap = if (desktop) MAX_INPUT_PIXELS_DESKTOP else MAX_INPUT_PIXELS_MOBILE
+        val effectiveMaxWidth = if (width > height) maxOf(baseMaxWidth, spreadCap) else baseMaxWidth
         if (width > effectiveMaxWidth) {
             return null
         }
-        if (width.toLong() * height.toLong() > MAX_INPUT_PIXELS) {
+        if (width.toLong() * height.toLong() > pixelCap) {
             return null
+        }
+
+        if (useHost) {
+            val hostStartNs = System.nanoTime()
+            val hostResult = HostAcceleratorClient.upscaleToBitmap(inputBytes, model.name)
+            if (hostResult != null) {
+                if (isAborted()) {
+                    hostResult.bitmap.recycle()
+                    return null
+                }
+                val elapsedMs = (System.nanoTime() - hostStartNs) / 1_000_000L
+                Log.d(
+                    TAG,
+                    "Host GPU upscaled ${width}x${height} -> ${hostResult.bitmap.width}x${hostResult.bitmap.height} " +
+                        "with ${hostResult.effectiveModel} (requested=${model.name}, ${hostResult.colorClass}) in ${elapsedMs}ms",
+                )
+                return UpscaleResult(hostResult.bitmap, hostResult.colorClass)
+            }
+            if (shouldSkipLocalFallbackForHostBwOnly(
+                    requestedModel = model,
+                    hostAvailableForUpscale = HostAcceleratorClient.isAvailableForUpscale(),
+                    hostSupportsColorFallback = HostAcceleratorClient.supportsUpscalerModel(
+                        UpscalerModel.REALESRGAN_ANIME_2X.name,
+                    ),
+                )
+            ) {
+                Log.d(
+                    TAG,
+                    "Host GPU advertises ${model.name} without color fallback; leaving color page untouched",
+                )
+                return null
+            }
         }
 
         ctx.ensureActive()
@@ -568,6 +681,23 @@ object MangaUpscaler {
 
         val startNs = System.nanoTime()
         val colorClass = classifyPageColor(srcBitmap)
+        if (shouldSkipLocalFallbackForHostBwOnly(
+                requestedModel = model,
+                hostAvailableForUpscale = HostAcceleratorClient.isAvailableForUpscale(),
+                hostSupportsColorFallback = HostAcceleratorClient.supportsUpscalerModel(
+                    UpscalerModel.REALESRGAN_ANIME_2X.name,
+                ),
+                colorClass = colorClass,
+            )
+        ) {
+            Log.d(
+                TAG,
+                "Color page with ${model.name} on desktop host without color model; leaving original untouched",
+            )
+            srcBitmap.recycle()
+            dstBitmap.recycle()
+            return null
+        }
         val effectiveModel = when {
             model.bwOnly && colorClass == PageColorClass.COLOR -> {
                 Log.d(TAG, "Color/webtoon page detected; routing ${model.name} -> REALESRGAN_ANIME_2X")
@@ -643,11 +773,16 @@ object MangaUpscaler {
                                     if (handle == 0L || isAborted()) {
                                         false
                                     } else {
+                                        val effectiveTileSize = if (NativeUpscaler.isDiscreteDesktopGpu()) {
+                                            maxOf(effectiveModel.tileSize, DESKTOP_VULKAN_TILE_SIZE)
+                                        } else {
+                                            effectiveModel.tileSize
+                                        }
                                         NativeUpscaler.nativeUpscaleBitmap(
                                             handle = handle,
                                             srcBitmap = srcBitmap,
                                             dstBitmap = dstBitmap,
-                                            tileSize = effectiveModel.tileSize,
+                                            tileSize = effectiveTileSize,
                                             expectedGeneration = expectedGeneration,
                                             requestId = requestId,
                                         )
@@ -767,8 +902,40 @@ object MangaUpscaler {
         return File(File(context.cacheDir, CACHE_DIR_NAME), "${model.name.lowercase()}_${CACHE_GEN}_$keyPart.webp")
     }
 
+    private fun fitsInputLimits(inputBytes: ByteArray, maxInputWidth: Int, desktop: Boolean): Boolean {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(inputBytes, 0, inputBytes.size, bounds)
+        val width = bounds.outWidth
+        val height = bounds.outHeight
+        if (width <= 0 || height <= 0) return false
+        val baseMaxWidth = if (desktop) maxOf(maxInputWidth, MAX_INPUT_WIDTH_DESKTOP) else maxInputWidth
+        val spreadCap = if (desktop) MAX_SPREAD_WIDTH_DESKTOP else MAX_SPREAD_WIDTH_MOBILE
+        val pixelCap = if (desktop) MAX_INPUT_PIXELS_DESKTOP else MAX_INPUT_PIXELS_MOBILE
+        val effectiveMaxWidth = if (width > height) maxOf(baseMaxWidth, spreadCap) else baseMaxWidth
+        return width <= effectiveMaxWidth && width.toLong() * height.toLong() <= pixelCap
+    }
+
+    /**
+     * When running against a desktop host GPU daemon that only advertises a B&W model (e.g.
+     * [UpscalerModel.HOSHI_RESUNET_2X] without [UpscalerModel.REALESRGAN_ANIME_2X]), leave COLOR
+     * pages untouched instead of falling back to slow local NCNN inside the container.
+     * Always returns `false` on mobile devices where [hostAvailableForUpscale] is `false`.
+     */
+    internal fun shouldSkipLocalFallbackForHostBwOnly(
+        requestedModel: UpscalerModel,
+        hostAvailableForUpscale: Boolean,
+        hostSupportsColorFallback: Boolean,
+        colorClass: PageColorClass? = null,
+    ): Boolean {
+        if (!hostAvailableForUpscale || !requestedModel.bwOnly || hostSupportsColorFallback) {
+            return false
+        }
+        return colorClass == null || colorClass == PageColorClass.COLOR
+    }
+
     private fun trimCacheIfNeeded(dir: File) {
         val files = dir.listFiles()?.filter { it.isFile } ?: return
+        val maxBytes = maxCacheBytes()
         // Clean up legacy .jpg and pre-v2 cache entries from older model weights
         var total = 0L
         val active = mutableListOf<File>()
@@ -780,10 +947,10 @@ object MangaUpscaler {
                 active.add(file)
             }
         }
-        if (total <= MAX_CACHE_BYTES) return
+        if (total <= maxBytes) return
         val sorted = active.sortedBy { it.lastModified() }
         for (file in sorted) {
-            if (total <= MAX_CACHE_BYTES * 3 / 4) break
+            if (total <= maxBytes * 3 / 4) break
             val len = file.length()
             if (file.delete()) {
                 total -= len

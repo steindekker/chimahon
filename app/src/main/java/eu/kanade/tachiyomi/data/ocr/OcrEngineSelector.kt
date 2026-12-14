@@ -13,6 +13,7 @@ import chimahon.ocr.OcrResult
 import chimahon.ocr.OwOCRMerger
 import chimahon.ocr.WritingDirection
 import chimahon.ocr.processImageWithChunks
+import chimahon.upscaler.HostAcceleratorClient
 import chimahon.upscaler.MangaTextDetector
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -208,12 +209,16 @@ suspend fun recognizePage(
 suspend fun recognizeCropWithHayai(crop: Bitmap): List<OcrResult> {
     val hayaiBridge = Injekt.get<HayaiOcrBridge>()
     val modelDownloader = Injekt.get<ModelDownloader>()
-    if (!modelDownloader.isHayaiDownloaded) {
+    HostAcceleratorClient.init(Injekt.get<Application>())
+    val hayaiReady = withContext(Dispatchers.IO) {
+        HostAcceleratorClient.isAvailableForHayaiOcr() || modelDownloader.isHayaiDownloaded
+    }
+    if (!hayaiReady) {
         modelDownloader.triggerHayaiDownload()
         return emptyList()
     }
     if (!hayaiBridge.isAvailable) return emptyList()
-    if (!hayaiBridge.isInitialized && !hayaiBridge.init()) return emptyList()
+    if (!hayaiBridge.isInitialized && !withContext(Dispatchers.IO) { hayaiBridge.init() }) return emptyList()
 
     val text = hayaiBridge.recognizeCrop(crop).trim()
     if (text.isEmpty()) return emptyList()
@@ -245,22 +250,29 @@ private suspend fun recognizePageWithHayai(
 ): List<OcrResult> {
     val hayaiBridge = Injekt.get<HayaiOcrBridge>()
     val modelDownloader = Injekt.get<ModelDownloader>()
-    if (!modelDownloader.isHayaiDownloaded) {
+    val appContext = Injekt.get<Application>()
+    HostAcceleratorClient.init(appContext)
+    val hayaiReady = withContext(Dispatchers.IO) {
+        HostAcceleratorClient.isAvailableForHayaiOcr() || modelDownloader.isHayaiDownloaded
+    }
+    if (!hayaiReady) {
         logcat("OcrEngineSelector", LogPriority.WARN) { "hayai selected but models not downloaded, triggering download" }
         modelDownloader.triggerHayaiDownload()
         return emptyList()
     }
     if (!hayaiBridge.isAvailable) return emptyList()
-    if (!hayaiBridge.isInitialized && !hayaiBridge.init()) {
+    if (!hayaiBridge.isInitialized && !withContext(Dispatchers.IO) { hayaiBridge.init() }) {
         logcat("OcrEngineSelector", LogPriority.WARN) { "hayai engine failed to initialize" }
         return emptyList()
     }
 
     // Step 1: Detect speech-bubble boxes.
-    // Fast path: Vulkan/FP16 ncnn detect-only (skips Paddle's ~300-900ms recognition pass).
-    val appContext = Injekt.get<Application>()
-    val detectedBlocks: List<OcrResult> = if (MangaTextDetector.isModelAvailable(appContext)) {
-        val boxes = withContext(Dispatchers.Default) {
+    // Fast path: host GPU daemon or Vulkan/FP16 ncnn detect-only (skips Paddle's recognition pass).
+    val detectorAvailable = withContext(Dispatchers.IO) {
+        MangaTextDetector.isModelAvailable(appContext)
+    }
+    val detectedBlocks: List<OcrResult> = if (detectorAvailable) {
+        val boxes = withContext(Dispatchers.IO) {
             MangaTextDetector.detectBoxes(appContext, fullBitmap)
         }
         if (boxes.isNotEmpty()) {
