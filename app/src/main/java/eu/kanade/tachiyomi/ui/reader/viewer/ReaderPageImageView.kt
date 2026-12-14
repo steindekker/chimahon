@@ -725,7 +725,12 @@ open class ReaderPageImageView @JvmOverloads constructor(
             }
             is BufferedSource -> {
                 if (!isWebtoon || alwaysDecodeLongStripWithSSIV) {
-                    setHardwareConfig(ImageUtil.canUseHardwareBitmap(data))
+                    // On x86 desktop containers (Waydroid/minigbm), HardwareBitmap allocations
+                    // for large 4K spreads go through gralloc binder IPC (~150ms stalls), whereas
+                    // normal ARGB_8888 bitmaps upload to Skia Vulkan in ~1ms.
+                    val allowHardware = !chimahon.upscaler.HostAcceleratorClient.isX86Environment() &&
+                        ImageUtil.canUseHardwareBitmap(data)
+                    setHardwareConfig(allowHardware)
                     setImage(ImageSource.inputStream(data.inputStream()))
                     isVisible = true
                     return@apply

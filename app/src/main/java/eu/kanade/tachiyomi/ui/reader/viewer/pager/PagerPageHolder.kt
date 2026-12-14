@@ -279,6 +279,8 @@ class PagerPageHolder(
                         ocrOriginalIsWide = ImageUtil.isWideImage(original)
                         val key1 = "${page.chapter.chapter.id}_${page.index}"
                         val key2 = extraPage?.let { "${it.chapter.chapter.id}_${it.index}" }
+                        val isDesktop = chimahon.upscaler.HostAcceleratorClient.isX86Environment()
+                        var directMergedBitmap: Bitmap? = null
                         val (itemSource, pendingUpscale) = if (viewer.config.dualPageSplit) {
                             val processed = process(item.first, original)
                             tryCachedUpscale(processed, upscalerModel, "${key1}_split")
@@ -290,29 +292,38 @@ class PagerPageHolder(
                             } else {
                                 null to false
                             }
-                            mergePages(src1, src2) to (pending1 || pending2)
+                            if (isDesktop && src2 != null && !page.fullPage && !viewer.config.imageCropBorders && !viewer.config.automaticBackground && !viewer.config.panelNavigation) {
+                                directMergedBitmap = mergePagesToBitmap(src1, src2)
+                                if (directMergedBitmap != null) {
+                                    Buffer() to (pending1 || pending2)
+                                } else {
+                                    mergePages(src1, src2) to (pending1 || pending2)
+                                }
+                            } else {
+                                mergePages(src1, src2) to (pending1 || pending2)
+                            }
                         }
                         needsBackgroundUpscale = pendingUpscale
                         // SY <--
-                        val isAnimated = ImageUtil.isAnimatedAndSupported(itemSource)
-                        val background = if (!isAnimated && viewer.config.automaticBackground) {
+                        val isAnimated = if (directMergedBitmap != null) false else ImageUtil.isAnimatedAndSupported(itemSource)
+                        val background = if (directMergedBitmap == null && !isAnimated && viewer.config.automaticBackground) {
                             ImageUtil.chooseBackground(context, itemSource.peek())
                         } else {
                             null
                         }
 
-                        val cropRect = if (!isAnimated && viewer.config.imageCropBorders) {
+                        val cropRect = if (directMergedBitmap == null && !isAnimated && viewer.config.imageCropBorders) {
                             OcrCoordinateMapper.detectCropRect(itemSource)
                         } else null
                         pageCropRect = cropRect
 
-                        val panelBitmap = if (!isAnimated && viewer.config.panelNavigation) {
+                        val panelBitmap = if (directMergedBitmap == null && !isAnimated && viewer.config.panelNavigation) {
                             decodePanelBitmap(itemSource)
                         } else {
                             null
                         }
 
-                        LoadResult(itemSource, isAnimated, background, panelBitmap)
+                        LoadResult(itemSource, isAnimated, background, panelBitmap, directMergedBitmap)
                     }
                 }
             }
@@ -330,11 +341,18 @@ class PagerPageHolder(
                 eInkMode = viewer.config.eInkMode,
             )
             withUIContext {
-                setImage(
-                    loadResult.source,
-                    loadResult.isAnimated,
-                    imageConfig,
-                )
+                if (loadResult.directBitmap != null) {
+                    setImage(
+                        android.graphics.drawable.BitmapDrawable(resources, loadResult.directBitmap),
+                        imageConfig,
+                    )
+                } else {
+                    setImage(
+                        loadResult.source,
+                        loadResult.isAnimated,
+                        imageConfig,
+                    )
+                }
                 if (!loadResult.isAnimated) {
                     pageBackground = loadResult.background
                 }
@@ -836,6 +854,63 @@ class PagerPageHolder(
         }
     }
 
+    /**
+     * Direct in-memory Bitmap merge for desktop spreads (avoids PNG/JPEG re-encoding and
+     * second decode through ImageDecoder / HardwareBitmap). Returns null to fall back to [mergePages].
+     */
+    private fun mergePagesToBitmap(imageSource: BufferedSource, imageSource2: BufferedSource): Bitmap? {
+        if (ImageUtil.isAnimatedAndSupported(imageSource.peek()) ||
+            ImageUtil.isAnimatedAndSupported(imageSource2.peek())
+        ) {
+            return null
+        }
+        val b1 = decodeImage(imageSource.peek()) ?: return null
+        if (b1.height < b1.width) {
+            b1.recycle()
+            return null
+        }
+        val b2 = decodeImage(imageSource2.peek())
+        if (b2 == null) {
+            b1.recycle()
+            return null
+        }
+        if (b2.height < b2.width) {
+            b1.recycle()
+            b2.recycle()
+            return null
+        }
+        return try {
+            val isLTR = (viewer !is R2LPagerViewer) xor viewer.config.invertDoublePages
+            val centerMargin = calculateCenterMargin(b1.height, b2.height)
+            val leftBmp = if (isLTR) b1 else b2
+            val rightBmp = if (isLTR) b2 else b1
+            val totalW = leftBmp.width + centerMargin + rightBmp.width
+            val totalH = max(leftBmp.height, rightBmp.height)
+            if (totalW !in 1..6144 || totalH !in 1..6144) return null
+
+            mergedPage1W = b1.width
+            mergedPage1H = b1.height
+            mergedPage2W = b2.width
+            mergedPage2H = b2.height
+            mergedCenterMargin = centerMargin
+            mergedIsLTR = isLTR
+
+            val combined = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(combined)
+            canvas.drawColor(viewer.config.pageCanvasColor)
+            val leftTop = (totalH - leftBmp.height) / 2f
+            val rightTop = (totalH - rightBmp.height) / 2f
+            canvas.drawBitmap(leftBmp, 0f, leftTop, null)
+            canvas.drawBitmap(rightBmp, (leftBmp.width + centerMargin).toFloat(), rightTop, null)
+            imageSource.close()
+            imageSource2.close()
+            combined
+        } finally {
+            b1.recycle()
+            b2.recycle()
+        }
+    }
+
     private fun mergePages(imageSource: BufferedSource, imageSource2: BufferedSource?): BufferedSource {
         // Handle adding a center margin to wide images if requested
         if (imageSource2 == null) {
@@ -1301,6 +1376,7 @@ private data class LoadResult(
     val isAnimated: Boolean,
     val background: Drawable?,
     val panelBitmap: DecodedPanelBitmap?,
+    val directBitmap: Bitmap? = null,
 )
 
 private data class DecodedPanelBitmap(
