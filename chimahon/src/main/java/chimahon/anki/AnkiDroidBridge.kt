@@ -21,7 +21,13 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 
 interface AnkiCardBridge {
+    suspend fun isAvailable(): Boolean = hasPermission()
     fun hasPermission(): Boolean
+    fun requiresPermissionRequest(): Boolean = false
+    fun requestPermission(activity: android.app.Activity) {}
+    suspend fun deckNames(): List<String> = emptyList()
+    suspend fun modelNames(): List<String> = emptyList()
+    suspend fun modelFieldNames(modelName: String): List<String> = emptyList()
     suspend fun ensureDefaultDeckName(): String
     suspend fun ensureLapisModelName(): String
     suspend fun ensureHoshiModelName(): String = HoshiPreset.MODEL_NAME
@@ -32,6 +38,11 @@ interface AnkiCardBridge {
     suspend fun storeMedia(filename: String, data: ByteArray): String
     suspend fun storeDeduplicatedMedia(filename: String, data: ByteArray): String = storeMedia(filename, data)
     suspend fun storeMedia(source: AnkiSentenceAudioSource): String
+    fun guiBrowse(query: String) {}
+    fun guiBrowseNotes(noteIds: List<Long>) {
+        val ids = noteIds.filter { it > 0 }.distinct()
+        if (ids.isNotEmpty()) guiBrowse(ids.joinToString(" or ") { "nid:$it" })
+    }
     fun triggerSync()
 }
 
@@ -91,6 +102,8 @@ class AnkiDroidBridge(
     // Public API
     // ==========================================================================
 
+    override suspend fun isAvailable(): Boolean = isAnkiDroidInstalled()
+
     suspend fun isAnkiDroidInstalled(): Boolean = withContext(Dispatchers.IO) {
         AnkiAppSelection.isInstalled(context, packageName)
     }
@@ -99,11 +112,13 @@ class AnkiDroidBridge(
         return context.checkSelfPermission(readWritePermission) == PackageManager.PERMISSION_GRANTED
     }
 
-    fun requestPermission(activity: android.app.Activity) {
+    override fun requiresPermissionRequest(): Boolean = true
+
+    override fun requestPermission(activity: android.app.Activity) {
         activity.requestPermissions(arrayOf(readWritePermission), PERMISSION_REQUEST_CODE)
     }
 
-    suspend fun deckNames(): List<String> = withContext(Dispatchers.IO) {
+    override suspend fun deckNames(): List<String> = withContext(Dispatchers.IO) {
         if (!hasPermission()) return@withContext emptyList()
         val names = mutableListOf<String>()
         try {
@@ -126,7 +141,7 @@ class AnkiDroidBridge(
         names
     }
 
-    suspend fun modelNames(): List<String> = withContext(Dispatchers.IO) {
+    override suspend fun modelNames(): List<String> = withContext(Dispatchers.IO) {
         if (!hasPermission()) return@withContext emptyList()
         val names = mutableListOf<String>()
         try {
@@ -149,7 +164,7 @@ class AnkiDroidBridge(
         names
     }
 
-    suspend fun modelFieldNames(modelName: String): List<String> = withContext(Dispatchers.IO) {
+    override suspend fun modelFieldNames(modelName: String): List<String> = withContext(Dispatchers.IO) {
         if (!hasPermission()) return@withContext emptyList()
         val result = mutableListOf<String>()
         try {
@@ -311,7 +326,7 @@ class AnkiDroidBridge(
             }
         }
 
-    fun guiBrowse(query: String) {
+    override fun guiBrowse(query: String) {
         try {
             val uri = Uri.parse("anki://x-callback-url/browser?search=${Uri.encode(query)}")
             val intent = Intent(Intent.ACTION_VIEW, uri).apply {
@@ -329,7 +344,7 @@ class AnkiDroidBridge(
         guiBrowse("nid:$noteId")
     }
 
-    fun guiBrowseNotes(noteIds: List<Long>) {
+    override fun guiBrowseNotes(noteIds: List<Long>) {
         val ids = noteIds.filter { it > 0 }.distinct()
         if (ids.isNotEmpty()) guiBrowse(ids.joinToString(" or ") { "nid:$it" })
     }

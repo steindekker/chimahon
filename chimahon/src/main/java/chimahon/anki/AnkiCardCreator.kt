@@ -240,7 +240,7 @@ object AnkiCardCreator {
     private const val SENTENCE_AUDIO_MEDIA_PLACEHOLDER = "chimahon_sentence_audio_pending.m4a"
     private val duplicateGate = AnkiDuplicateGate()
     @Volatile
-    internal var bridgeFactory: (Context) -> AnkiCardBridge = ::AnkiDroidBridge
+    internal var bridgeFactory: (Context) -> AnkiCardBridge = AnkiBridgeFactory::create
     @Volatile
     internal var fieldMapParser: (String) -> Map<String, String> = ::parseFieldMap
     @Volatile
@@ -249,7 +249,7 @@ object AnkiCardCreator {
     internal var remoteImageFetcher: suspend (String) -> PreparedAnkiMediaPayload? = ::fetchRemoteImagePayload
 
     internal fun resetBridgeFactoryForTests() {
-        bridgeFactory = ::AnkiDroidBridge
+        bridgeFactory = AnkiBridgeFactory::create
     }
 
     internal fun resetFieldMapParserForTests() {

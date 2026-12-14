@@ -54,7 +54,7 @@ import eu.kanade.tachiyomi.ui.dictionary.compose.GlossTab
 import chimahon.HoshiDicts
 import chimahon.LookupResult
 import chimahon.anki.AnkiCardCreator
-import chimahon.anki.AnkiDroidBridge
+import chimahon.anki.AnkiBridgeFactory
 import chimahon.anki.AnkiResult
 import chimahon.dictionary.DictionaryType
 import chimahon.dictionary.scanDictionaryFolders
@@ -556,7 +556,7 @@ data object DictionaryTab : Tab {
                     when (ankiResult) {
                         is AnkiResult.Success -> context.toast(MR.strings.anki_card_added)
                         is AnkiResult.CardExists -> context.toast(MR.strings.anki_card_exists)
-                        is AnkiResult.OpenCard -> AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
+                        is AnkiResult.OpenCard -> AnkiBridgeFactory.create(context).guiBrowseNotes(ankiResult.noteIds)
                         is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
                         is AnkiResult.Error -> context.toast(
                             context.stringResource(MR.strings.anki_card_error, ankiResult.message),
@@ -597,7 +597,7 @@ data object DictionaryTab : Tab {
                                             existingCardIds = frame.existingCardIds + (expression to noteId),
                                         )
                                     }
-                                    AnkiDroidBridge(context).guiBrowseNotes(noteIds)
+                                    AnkiBridgeFactory.create(context).guiBrowseNotes(noteIds)
                                 } finally {
                                     pendingAnkiExpressions = pendingAnkiExpressions - expression
                                 }

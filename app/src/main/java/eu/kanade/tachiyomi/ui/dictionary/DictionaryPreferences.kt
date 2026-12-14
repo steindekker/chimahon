@@ -253,10 +253,12 @@ class DictionaryPreferences(
     }
 
     // -------------------------------------------------------------------------
-    // Anki app (AnkiDroid or an AnkiDroid-API-compatible fork)
+    // Anki app (AnkiDroid, a compatible fork, or Desktop Anki via AnkiConnect)
     // -------------------------------------------------------------------------
 
     fun ankiAppPackage() = preferenceStore.getString("pref_anki_app_package", AnkiAppSelection.DEFAULT_PACKAGE)
+
+    fun ankiConnectUrl() = preferenceStore.getString("pref_anki_connect_url", AnkiAppSelection.DEFAULT_ANKI_CONNECT_URL)
 
     // -------------------------------------------------------------------------
     // Legacy flat-key READERS — only used for one-time migration.

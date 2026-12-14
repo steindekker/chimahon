@@ -878,6 +878,11 @@
     <string name="pref_anki_app_custom">Custom package</string>
     <string name="pref_anki_app_package">Package name</string>
     <string name="pref_anki_app_unsupported">This Anki app uses its own database permission, which this Chimahon build can\'t request</string>
+    <string name="pref_anki_connect_url">AnkiConnect URL</string>
+    <string name="pref_anki_connect_url_auto">Auto-detect (localhost or host gateway :8765)</string>
+    <string name="pref_anki_connect_url_dialog_subtitle">Leave blank to auto-detect on localhost or the host gateway (port 8765)</string>
+    <string name="pref_anki_connect_unreachable">AnkiConnect is not reachable. Make sure Anki is running with AnkiConnect enabled.</string>
+    <string name="pref_anki_connect_picker_subtitle">Desktop Anki via HTTP JSON-RPC</string>
     <string name="pref_anki_permission_denied">AnkiDroid permission denied</string>
     <string name="pref_anki_select_deck">Select deck</string>
     <string name="pref_anki_select_model">Select note type</string>

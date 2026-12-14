@@ -83,8 +83,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import chimahon.HoshiDicts
 import chimahon.anki.AnkiAppSelection
+import chimahon.anki.AnkiBridgeFactory
 import chimahon.anki.AnkiCardCreator
-import chimahon.anki.AnkiDroidBridge
+import chimahon.anki.AnkiConnectBridge
 import chimahon.anki.AnkiProfile
 import chimahon.anki.AnkiProfileStore
 import chimahon.anki.AnkiScreenshotMode
@@ -2301,10 +2302,16 @@ object SettingsDictionaryScreen : SearchableSettings {
         val scope = rememberCoroutineScope()
         val dictionaryPreferences = remember { Injekt.get<DictionaryPreferences>() }
         val ankiAppPackage by dictionaryPreferences.ankiAppPackage().collectAsState()
-        val bridge = remember(ankiAppPackage) { AnkiDroidBridge(context, ankiAppPackage) }
+        val ankiConnectUrl by dictionaryPreferences.ankiConnectUrl().collectAsState()
+        val bridge = remember(ankiAppPackage, ankiConnectUrl) {
+            AnkiBridgeFactory.create(context, ankiAppPackage, ankiConnectUrl)
+        }
+        val isAnkiConnectActive = bridge is AnkiConnectBridge
+        val isAnkiConnectExplicit = AnkiAppSelection.isAnkiConnectSelected(ankiAppPackage)
 
-        LaunchedEffect(ankiAppPackage) {
+        LaunchedEffect(ankiAppPackage, ankiConnectUrl) {
             AnkiAppSelection.packageName = ankiAppPackage
+            AnkiAppSelection.ankiConnectUrl = ankiConnectUrl
         }
 
         LaunchedEffect(Unit) {
@@ -2399,16 +2406,16 @@ object SettingsDictionaryScreen : SearchableSettings {
             updateProfile { copy(ankiFieldMap = org.json.JSONObject(updated).toString()) }
         }
 
-        // Check AnkiDroid status whenever screen is visible and enabled
-        LaunchedEffect(enabled, selectedDeck, selectedModel, ankiAppPackage) {
+        // Check Anki backend status whenever screen is visible and enabled
+        LaunchedEffect(enabled, selectedDeck, selectedModel, ankiAppPackage, ankiConnectUrl) {
             if (!enabled) {
                 Log.d("AnkiSettings", "Anki disabled, skipping")
                 return@LaunchedEffect
             }
 
-            // Check installation for the selected Anki app
-            ankiInstalled = bridge.isAnkiDroidInstalled()
-            Log.d("AnkiSettings", "Anki app $ankiAppPackage installed: $ankiInstalled")
+            // Check availability for the selected Anki backend (AnkiDroid or AnkiConnect)
+            ankiInstalled = bridge.isAvailable()
+            Log.d("AnkiSettings", "Anki backend $ankiAppPackage available: $ankiInstalled")
 
             // Check permission
             val hasPerm = bridge.hasPermission()
@@ -2470,7 +2477,7 @@ object SettingsDictionaryScreen : SearchableSettings {
         }
 
         // Reload model fields when model changes or on screen refresh
-        LaunchedEffect(selectedModel, ankiInstalled) {
+        LaunchedEffect(selectedModel, ankiInstalled, ankiAppPackage, ankiConnectUrl) {
             if (selectedModel.isNotBlank() && ankiInstalled == true && bridge.hasPermission()) {
                 modelFields = bridge.modelFieldNames(selectedModel)
 
@@ -2534,9 +2541,14 @@ object SettingsDictionaryScreen : SearchableSettings {
                     content = {
                         var showAppDialog by remember { mutableStateOf(false) }
                         val currentApp = AnkiAppSelection.app(ankiAppPackage)
+                        val appSubtitle = when {
+                            isAnkiConnectExplicit -> "${currentApp.label} (${ankiConnectUrl.ifBlank { "Auto-detect" }})"
+                            isAnkiConnectActive -> "${currentApp.label} (fallback: AnkiConnect)"
+                            else -> "${currentApp.label} (${currentApp.packageName})"
+                        }
                         TextPreferenceWidget(
                             title = stringResource(MR.strings.pref_anki_app),
-                            subtitle = "${currentApp.label} (${currentApp.packageName})",
+                            subtitle = appSubtitle,
                             onPreferenceClick = { showAppDialog = true },
                         )
                         if (showAppDialog) {
@@ -2546,6 +2558,11 @@ object SettingsDictionaryScreen : SearchableSettings {
                                 onConfirm = { picked ->
                                     showAppDialog = false
                                     when {
+                                        AnkiAppSelection.isAnkiConnectSelected(picked) -> {
+                                            dictionaryPreferences.ankiAppPackage().set(picked)
+                                            AnkiAppSelection.packageName = picked
+                                            AnkiConnectBridge.clearEndpointCache()
+                                        }
                                         !AnkiAppSelection.isInstalled(context, picked) ->
                                             context.toast(MR.strings.pref_anki_no_ankidroid)
                                         !AnkiAppSelection.canRequestPermission(context, picked) ->
@@ -2561,6 +2578,41 @@ object SettingsDictionaryScreen : SearchableSettings {
                     },
                 ),
             )
+            if (isAnkiConnectActive) {
+                add(
+                    Preference.PreferenceItem.CustomPreference(
+                        title = stringResource(MR.strings.pref_anki_connect_url),
+                        content = {
+                            val resolved = remember(ankiConnectUrl, ankiInstalled) {
+                                AnkiConnectBridge.cachedResolvedEndpoint(ankiConnectUrl)
+                            }
+                            val urlSubtitle = ankiConnectUrl.ifBlank {
+                                if (resolved != null) {
+                                    "Auto-detect ($resolved)"
+                                } else {
+                                    stringResource(MR.strings.pref_anki_connect_url_auto)
+                                }
+                            }
+                            EditTextPreferenceWidget(
+                                title = stringResource(MR.strings.pref_anki_connect_url),
+                                subtitle = urlSubtitle,
+                                dialogSubtitle = stringResource(MR.strings.pref_anki_connect_url_dialog_subtitle),
+                                icon = null,
+                                value = ankiConnectUrl,
+                                canBeBlank = true,
+                                formatSubtitle = false,
+                                onConfirm = { newUrl ->
+                                    val trimmed = newUrl.trim()
+                                    dictionaryPreferences.ankiConnectUrl().set(trimmed)
+                                    AnkiAppSelection.ankiConnectUrl = trimmed
+                                    AnkiConnectBridge.clearEndpointCache()
+                                    true
+                                },
+                            )
+                        },
+                    ),
+                )
+            }
             add(
                 Preference.PreferenceItem.CustomPreference(
                     title = stringResource(MR.strings.pref_anki_enable),
@@ -2574,12 +2626,18 @@ object SettingsDictionaryScreen : SearchableSettings {
                                     return@SwitchPreferenceWidget
                                 }
                                 scope.launch {
-                                    val installed = bridge.isAnkiDroidInstalled()
-                                    if (!installed) {
-                                        context.toast(MR.strings.pref_anki_no_ankidroid)
+                                    val available = bridge.isAvailable()
+                                    if (!available) {
+                                        context.toast(
+                                            if (isAnkiConnectExplicit) {
+                                                MR.strings.pref_anki_connect_unreachable
+                                            } else {
+                                                MR.strings.pref_anki_no_ankidroid
+                                            },
+                                        )
                                         return@launch
                                     }
-                                    if (!bridge.hasPermission()) {
+                                    if (bridge.requiresPermissionRequest() && !bridge.hasPermission()) {
                                         if (activity != null) {
                                             pendingPermissionCheck = true
                                             bridge.requestPermission(activity)
@@ -2599,7 +2657,13 @@ object SettingsDictionaryScreen : SearchableSettings {
             } else if (ankiInstalled == false) {
                 add(
                     Preference.PreferenceItem.InfoPreference(
-                        title = stringResource(MR.strings.pref_anki_no_ankidroid),
+                        title = stringResource(
+                            if (isAnkiConnectActive) {
+                                MR.strings.pref_anki_connect_unreachable
+                            } else {
+                                MR.strings.pref_anki_no_ankidroid
+                            },
+                        ),
                     ),
                 )
             } else if (isLoading) {
@@ -3652,7 +3716,11 @@ private fun AnkiAppPickerDialog(
                         Column {
                             Text(app.label)
                             Text(
-                                text = app.packageName,
+                                text = if (AnkiAppSelection.isAnkiConnectSelected(app.packageName)) {
+                                    stringResource(MR.strings.pref_anki_connect_picker_subtitle)
+                                } else {
+                                    app.packageName
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
