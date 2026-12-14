@@ -39,11 +39,13 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
     val titles = listOf(
         stringResource(MR.strings.model_ocr_lens),
         stringResource(MR.strings.model_ocr_paddle),
+        "Hayai OCR v2.7 Supernova",
         stringResource(MR.strings.model_panel_detection),
     )
     val descriptions = listOf(
         "Reads text offline when Local OCR is selected.",
         "Reads text offline when Paddle OCR is selected.",
+        "Full-accuracy manga recognizer (98.8 composite / ~140ms per bubble, ~255 MB).",
         "Finds manga panels for panel-by-panel navigation.",
     )
     var statuses by remember { mutableStateOf<List<OcrModelStatus>>(emptyList()) }
@@ -55,12 +57,16 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
     LaunchedEffect(refreshing) {
         while (true) {
             statuses = withIOContext {
-                val installed = listOf(ocr.isDownloaded, ocr.isPaddleDownloaded, panel.isDownloaded)
-                val versions = listOf(ocr.lensVersionInstalled, ocr.paddleVersionInstalled, null)
-                listOf("screenai_models", "paddle_ocr", "panel_detector").mapIndexed { index, directory ->
-                    val bytes = File(context.filesDir, directory).walkTopDown().filter { it.isFile }.sumOf { it.length() }
-                    OcrModelStatus(installed[index], bytes, versions[index])
-                }
+                val lensBytes = File(context.filesDir, "screenai_models").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                val paddleBytes = File(context.filesDir, "paddle_ocr").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                val hayaiBytes = ocr.hayaiDiskBytes()
+                val panelBytes = File(context.filesDir, "panel_detector").walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                listOf(
+                    OcrModelStatus(ocr.isDownloaded, lensBytes, ocr.lensVersionInstalled),
+                    OcrModelStatus(ocr.isPaddleDownloaded, paddleBytes, ocr.paddleVersionInstalled),
+                    OcrModelStatus(ocr.isHayaiDownloaded, hayaiBytes, "2.7"),
+                    OcrModelStatus(panel.isDownloaded, panelBytes, null),
+                )
             }
             delay(5_000)
         }
@@ -97,6 +103,7 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
                                 when (index) {
                                     0 -> ocr.deleteLensModels()
                                     1 -> ocr.deletePaddleModels()
+                                    2 -> ocr.deleteHayaiModels()
                                     else -> panel.deleteModel()
                                 }
                             }
@@ -109,6 +116,7 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
                         when (index) {
                             0 -> ocr.triggerDownload()
                             1 -> ocr.triggerPaddleDownload()
+                            2 -> ocr.triggerHayaiDownload()
                             else -> panel.triggerDownload()
                         }
                         selected = null

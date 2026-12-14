@@ -133,7 +133,7 @@ object SettingsOcrScreen : SearchableSettings {
 
         val parallelOcrSubtitle = when {
             parallelOcrLimit == 1 -> "1 chapter (Recommended - safe and stable)"
-            ocrEngine == "local" || ocrEngine == "paddle" -> "$parallelOcrLimit chapters (Running multiple OCR tasks on-device simultaneously will increase battery drain and cause the device to heat up)"
+            ocrEngine == "local" || ocrEngine == "paddle" || ocrEngine == "hayai" -> "$parallelOcrLimit chapters (Running multiple OCR tasks on-device simultaneously will increase battery drain and cause the device to heat up)"
             else -> "$parallelOcrLimit chapters (Running multiple OCR tasks online simultaneously may cause temporary rate limits or IP blocks)"
         }
 
@@ -153,6 +153,7 @@ object SettingsOcrScreen : SearchableSettings {
                                 arrayOf(
                                     "local" to "Local (On-Device)",
                                     "paddle" to "Paddle OCR (On-Device)",
+                                    "hayai" to "Hayai OCR v2.7 (On-Device)",
                                 )
                             } else {
                                 emptyArray()
@@ -165,6 +166,9 @@ object SettingsOcrScreen : SearchableSettings {
                             }
                             if (value == "paddle") {
                                 Injekt.get<ModelDownloader>().triggerPaddleDownload()
+                            }
+                            if (value == "hayai") {
+                                Injekt.get<ModelDownloader>().triggerHayaiDownload()
                             }
                             true
                         },

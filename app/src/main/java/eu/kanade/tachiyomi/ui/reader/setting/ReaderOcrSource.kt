@@ -35,6 +35,12 @@ enum class ReaderOcrSource(
         persistentCacheVariant = "paddle",
         recognitionEngine = OcrEngineType.PADDLE,
     ),
+    HAYAI(
+        usesMokuro = false,
+        usesPersistentCache = false,
+        persistentCacheVariant = "hayai",
+        recognitionEngine = OcrEngineType.HAYAI,
+    ),
     ;
 
     val persistsOcrResults: Boolean
@@ -44,7 +50,7 @@ enum class ReaderOcrSource(
         fun availableSources(localOcrAvailable: Boolean, mokuroAvailable: Boolean): List<ReaderOcrSource> {
             return entries.filter { source ->
                 when (source) {
-                    LOCAL, PADDLE -> localOcrAvailable
+                    LOCAL, PADDLE, HAYAI -> localOcrAvailable
                     MOKURO -> mokuroAvailable
                     else -> true
                 }

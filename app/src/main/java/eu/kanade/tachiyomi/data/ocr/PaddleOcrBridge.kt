@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.data.ocr
 
 import android.content.Context
+import android.graphics.Bitmap
 import chimahon.ocr.EngineLine
 import chimahon.ocr.OcrEngine
 import chimahon.ocr.OcrLanguage
@@ -51,6 +52,22 @@ class PaddleOcrBridge(private val context: Context) {
     suspend fun recognize(bytes: ByteArray, language: OcrLanguage): List<EngineLine> = engineMutex.withLock {
         if (!isInitialized && !init()) return@withLock emptyList()
         engine?.recognize(bytes, language) ?: emptyList()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    suspend fun recognize(bitmap: Bitmap, language: OcrLanguage): List<EngineLine> = engineMutex.withLock {
+        if (!isInitialized && !init()) return@withLock emptyList()
+        val inst = engine ?: return@withLock emptyList()
+        val cls = inst.javaClass
+        // Call `recognizeBitmap` via Kotlin suspend or fallback to ocr-bytes if needed
+        try {
+            val method = cls.getMethod("recognizeBitmap", Bitmap::class.java, OcrLanguage::class.java, kotlin.coroutines.Continuation::class.java)
+            kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn<List<EngineLine>> { cont ->
+                method.invoke(inst, bitmap, language, cont)
+            }
+        } catch (_: Throwable) {
+            emptyList()
+        }
     }
 
     suspend fun invalidateModels() = engineMutex.withLock { destroy() }

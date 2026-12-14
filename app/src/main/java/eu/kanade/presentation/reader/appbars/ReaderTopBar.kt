@@ -213,6 +213,7 @@ private fun OcrSourceAction(
 
 @Composable
 private fun ReaderOcrSource.displayName(): String {
+    if (this == ReaderOcrSource.HAYAI) return "Hayai OCR v2.7"
     return stringResource(
         when (this) {
             ReaderOcrSource.AUTOMATIC -> KMR.strings.ocr_source_automatic
@@ -220,6 +221,7 @@ private fun ReaderOcrSource.displayName(): String {
             ReaderOcrSource.GOOGLE_LENS -> KMR.strings.ocr_source_google_lens
             ReaderOcrSource.LOCAL -> KMR.strings.ocr_source_local
             ReaderOcrSource.PADDLE -> KMR.strings.ocr_source_paddle
+            ReaderOcrSource.HAYAI -> KMR.strings.ocr_source_paddle
         },
     )
 }

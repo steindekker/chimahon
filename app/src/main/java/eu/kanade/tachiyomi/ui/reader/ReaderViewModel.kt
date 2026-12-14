@@ -37,11 +37,15 @@ import eu.kanade.tachiyomi.data.download.model.Download
 import chimahon.ocr.effectiveScanResolution
 import chimahon.ocr.isOcrAllowedForLanguage
 import eu.kanade.tachiyomi.data.ocr.retryWithBackoff
+import chimahon.upscaler.MangaUpscaler
+import chimahon.upscaler.UpscalerModel
+import eu.kanade.tachiyomi.data.ocr.HayaiOcrBridge
 import eu.kanade.tachiyomi.data.ocr.LocalOcrBridge
 import eu.kanade.tachiyomi.data.ocr.ModelDownloader
 import eu.kanade.tachiyomi.data.ocr.OcrEngineType
 import eu.kanade.tachiyomi.data.ocr.OcrManager
 import eu.kanade.tachiyomi.data.ocr.PaddleOcrBridge
+import eu.kanade.tachiyomi.data.ocr.recognizeCropWithHayai
 import eu.kanade.tachiyomi.data.ocr.recognizePage
 import eu.kanade.tachiyomi.data.saver.Image
 import eu.kanade.tachiyomi.data.saver.ImageSaver
@@ -226,6 +230,7 @@ class ReaderViewModel @JvmOverloads constructor(
     private val mutableWebtoonOcrUpdates = MutableSharedFlow<Pair<Long, Int>>(extraBufferCapacity = 32)
     val webtoonOcrUpdates = mutableWebtoonOcrUpdates.asSharedFlow()
     private val ocrDispatcher = Dispatchers.IO.limitedParallelism(2)
+    private val localOcrDispatcher = Dispatchers.IO.limitedParallelism(1)
     private var ocrScanJob: Job? = null
     private var ocrScanChapterId: Long? = null
     private val ocrScannedChapterIds = mutableSetOf<Long>()
@@ -1468,9 +1473,16 @@ class ReaderViewModel @JvmOverloads constructor(
 
         return try {
             readerPage.stream?.invoke()?.use { inputStream ->
-                val bytes = inputStream.readBytes()
-                if (bytes.isNotEmpty()) {
-                    OcrBitmapDecoder.decode(bytes)
+                val rawBytes = inputStream.readBytes()
+                if (rawBytes.isNotEmpty()) {
+                    val upscalerModel = readerPreferences.imageUpscalerModel().get()
+                    val bestBytes = if (upscalerModel != UpscalerModel.OFF) {
+                        MangaUpscaler.getCachedUpscaledImage(application, inputBytes = rawBytes, model = upscalerModel)
+                            ?: rawBytes
+                    } else {
+                        rawBytes
+                    }
+                    OcrBitmapDecoder.decode(bestBytes)
                 } else {
                     null
                 }
@@ -1800,9 +1812,11 @@ class ReaderViewModel @JvmOverloads constructor(
 
         if (isRegionOnlyOcr()) return emptyList()
 
+        val isOnDevice = isOnDeviceOcrSource(ocrSource)
+        val targetDispatcher = if (isOnDevice) localOcrDispatcher else ocrDispatcher
         val deferred = ocrCacheMutex.withLock {
             ocrCache[cacheKey]?.let { return it }
-            ocrInFlight[cacheKey] ?: viewModelScope.async(ocrDispatcher) {
+            ocrInFlight[cacheKey] ?: viewModelScope.async(targetDispatcher) {
                 withTimeoutOrNull(10_000) {
                     page.statusFlow.first { it == Page.State.Ready }
                 } ?: run {
@@ -1978,6 +1992,12 @@ class ReaderViewModel @JvmOverloads constructor(
                 val bridge = Injekt.get<PaddleOcrBridge>()
                 check(models.isPaddleDownloaded && bridge.isAvailable && bridge.init()) { "Paddle OCR is not ready" }
             }
+            OcrEngineType.HAYAI -> {
+                val models = Injekt.get<ModelDownloader>()
+                if (!models.isHayaiDownloaded) models.triggerHayaiDownload()
+                val bridge = Injekt.get<HayaiOcrBridge>()
+                check(models.isHayaiDownloaded && bridge.isAvailable && bridge.init()) { "Hayai OCR is not ready" }
+            }
             OcrEngineType.CLOUD -> Unit
         }
         val language = chimahon.ocr.OcrLanguage.entries.find {
@@ -2001,7 +2021,11 @@ class ReaderViewModel @JvmOverloads constructor(
                     val crop = Bitmap.createBitmap(bitmap, left, top, right - left, bottom - top)
                     val blocks = try {
                         retryWithBackoff(times = 3) {
-                            recognizePage(crop, language, engineType = engine)
+                            if (engine == OcrEngineType.HAYAI) {
+                                recognizeCropWithHayai(crop)
+                            } else {
+                                recognizePage(crop, language, engineType = engine)
+                            }
                         }.toScreenLookupBlocks(language.bcp47)
                     } finally {
                         if (crop !== bitmap) crop.recycle()
@@ -2086,22 +2110,28 @@ class ReaderViewModel @JvmOverloads constructor(
         }
     }
 
+    private fun isOnDeviceOcrSource(ocrSource: ReaderOcrSource): Boolean {
+        val engine = ocrSource.recognitionEngine
+            ?: OcrEngineType.fromPreference(dictionaryPreferences.ocrEngine().get())
+        return engine != OcrEngineType.CLOUD
+    }
+
     private fun scanOcrPages(currentPage: ReaderPage) {
         if (!isOcrEnabled() || isRegionOnlyOcr()) return
         val chapter = currentPage.chapter
         val chapterId = chapter.chapter.id ?: return
-        if (ocrScanChapterId == chapterId) {
-            if (ocrScanJob?.isActive == true || chapterId in ocrScannedChapterIds) {
-                return
-            }
-        }
 
+        // Always re-target to the newly visible page so jumping in a 200-page volume
+        // immediately OCRs the current page instead of waiting behind stale pages.
         ocrScanJob?.cancel()
         ocrScanChapterId = chapterId
-        ocrScannedChapterIds.remove(chapterId)
         ocrScanJob = viewModelScope.launch {
             val pages = chapter.pages ?: return@launch
-            val scanPages = buildOcrScanPages(pages, currentPage.index)
+            val ocrSource = state.value.ocrSource
+            val onDevice = isOnDeviceOcrSource(ocrSource)
+            val lookaheadCount = if (onDevice) OCR_LOCAL_LOOKAHEAD_PAGES else OCR_CLOUD_LOOKAHEAD_PAGES
+            val workers = if (onDevice) 1 else OCR_SCAN_WORKERS
+            val scanPages = buildOcrScanPages(pages, currentPage.index, lookaheadCount)
             if (scanPages.isEmpty()) return@launch
 
             var completed = 0
@@ -2116,7 +2146,7 @@ class ReaderViewModel @JvmOverloads constructor(
             }
 
             supervisorScope {
-                scanPages.chunked(OCR_SCAN_WORKERS).forEach { batch ->
+                scanPages.chunked(workers).forEach { batch ->
                     mutableState.update {
                         it.copy(
                             ocrScanProgress = it.ocrScanProgress?.copy(activeWorkers = batch.size),
@@ -2138,8 +2168,7 @@ class ReaderViewModel @JvmOverloads constructor(
                     }
                 }
             }
-            ocrScannedChapterIds.add(chapterId)
-            delay(800)
+            delay(500)
             mutableState.update { it.copy(ocrScanProgress = null) }
         }
     }
@@ -2147,10 +2176,12 @@ class ReaderViewModel @JvmOverloads constructor(
     private fun buildOcrScanPages(
         pages: List<ReaderPage>,
         startIndex: Int,
+        maxPages: Int = OCR_LOCAL_LOOKAHEAD_PAGES,
     ): List<ReaderPage> {
         if (pages.isEmpty()) return emptyList()
         val start = startIndex.coerceIn(pages.indices)
-        return pages.subList(start, pages.size) + pages.subList(0, start)
+        val end = (start + maxPages).coerceAtMost(pages.size)
+        return pages.subList(start, end)
     }
 
     private fun cancelOcrScan() {
@@ -2686,11 +2717,19 @@ class ReaderViewModel @JvmOverloads constructor(
         }
 
         return try {
-            val imageBytes = withIOContext {
+            val rawImageBytes = withIOContext {
                 page.stream?.invoke()?.use { it.readBytes() }
             } ?: run {
                 logcat { "OCR: No stream for page ${page.index}" }
                 return emptyList()
+            }
+            val upscalerModel = readerPreferences.imageUpscalerModel().get()
+            val imageBytes = if (upscalerModel != UpscalerModel.OFF) {
+                withIOContext {
+                    MangaUpscaler.getCachedUpscaledImage(application, inputBytes = rawImageBytes, model = upscalerModel)
+                } ?: rawImageBytes
+            } else {
+                rawImageBytes
             }
 
             // ── Seam-aware augmentation ──────────────────────────
@@ -3234,6 +3273,8 @@ private fun chimahon.ocr.OcrTextBlock.toViewerBlock(): eu.kanade.tachiyomi.ui.re
 }
 
 private const val OCR_SCAN_WORKERS = 2
+private const val OCR_LOCAL_LOOKAHEAD_PAGES = 4
+private const val OCR_CLOUD_LOOKAHEAD_PAGES = 6
 
 private fun OcrTextBlock.toCacheBlock() = chimahon.ocr.OcrTextBlock(
     xmin = xmin,

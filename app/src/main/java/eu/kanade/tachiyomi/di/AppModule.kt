@@ -35,6 +35,7 @@ import eu.kanade.tachiyomi.data.download.DownloadCache
 import eu.kanade.tachiyomi.data.download.DownloadManager
 import eu.kanade.tachiyomi.data.download.DownloadProvider
 import eu.kanade.tachiyomi.data.download.MokuroSidecarCopier
+import eu.kanade.tachiyomi.data.ocr.HayaiOcrBridge
 import eu.kanade.tachiyomi.data.ocr.LocalOcrBridge
 import eu.kanade.tachiyomi.data.ocr.PaddleOcrBridge
 import eu.kanade.tachiyomi.data.ocr.ModelDownloader
@@ -338,6 +339,7 @@ class AppModule(val app: Application) : InjektModule {
         addSingletonFactory { LensClient() }
         addSingletonFactory { LocalOcrBridge(app) }
         addSingletonFactory { PaddleOcrBridge(app) }
+        addSingletonFactory { HayaiOcrBridge(app) }
         addSingletonFactory { ModelVersionResolver(get<NetworkHelper>().client) }
         addSingletonFactory { ModelDownloader(app, get<NetworkHelper>().client, get(), get()) }
         addSingletonFactory { OcrStore(app) }

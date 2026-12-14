@@ -80,6 +80,14 @@ class LensEngine(private val context: Context) : chimahon.ocr.OcrEngine {
         return LensResponseParser.parse(response, bitmap.width, bitmap.height).lines
     }
 
+    fun recognizeBitmap(bitmap: Bitmap, language: OcrLanguage): List<EngineLine> {
+        if (!initialized) {
+            init()
+        }
+        if (!initialized) return emptyList()
+        return ocrLines(bitmap)
+    }
+
     private fun assetVersion(): String {
         val runner = File(assetRoot, "lots_multiscript_v8_runner.binarypb")
         val runnerLen = if (runner.isFile) runner.length() else -1L

@@ -43,6 +43,16 @@ class ModelDownloader(
         private const val PADDLE_ZIP = "paddle-ocr.zip"
         private const val PADDLE_DIR = "paddle_ocr"
         private const val LENS_DIR = "screenai_models"
+        private const val HAYAI_DIR = "hayai_ocr"
+        private const val HAYAI_BASE_URL =
+            "https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.7-supernova-onnx/resolve/main/"
+        private val HAYAI_FILES = listOf(
+            "hayai_onnx_config.json",
+            "pos_embedding.npy",
+            "tokenizer.json",
+            "hayai_prefill_int8.onnx",
+            "hayai_decode_int8.onnx",
+        )
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -111,6 +121,32 @@ class ModelDownloader(
             requiredPaddleFiles(abi).all { it.isFile && it.length() > 0L }
         } ?: false
 
+    val isHayaiDownloaded: Boolean
+        get() = hayaiSearchDirs().any { dir ->
+            val hasPrefill = listOf("hayai_prefill_int8.onnx", "hayai_prefill_fp16.onnx", "hayai_prefill.onnx")
+                .any { File(dir, it).let { f -> f.isFile && f.length() > 0L } }
+            val hasDecode = listOf("hayai_decode_int8.onnx", "hayai_decode_fp16.onnx", "hayai_decode.onnx")
+                .any { File(dir, it).let { f -> f.isFile && f.length() > 0L } }
+            val hasSupport = listOf("pos_embedding.npy", "tokenizer.json")
+                .all { File(dir, it).let { f -> f.isFile && f.length() > 0L } }
+            hasPrefill && hasDecode && hasSupport
+        }
+
+    fun hayaiDiskBytes(): Long {
+        return hayaiSearchDirs().sumOf { dir ->
+            if (dir.isDirectory) {
+                dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            } else {
+                0L
+            }
+        }
+    }
+
+    private fun hayaiSearchDirs(): List<File> = buildList {
+        add(File(context.filesDir, HAYAI_DIR))
+        context.getExternalFilesDir(HAYAI_DIR)?.let { add(it) }
+    }
+
     /** Removes the on-device OCR models and forgets the recorded version. */
     fun deleteLensModels(): Boolean = deleteDir(File(context.filesDir, LENS_DIR)) {
         installedLensVersion.delete()
@@ -119,6 +155,15 @@ class ModelDownloader(
     /** Removes the Paddle OCR models and forgets the recorded version. */
     fun deletePaddleModels(): Boolean = deleteDir(File(context.filesDir, PADDLE_DIR)) {
         installedPaddleVersion.delete()
+    }
+
+    /** Removes the Hayai OCR v2.7 models from internal and external app storage. */
+    fun deleteHayaiModels(): Boolean {
+        var ok = true
+        for (dir in hayaiSearchDirs()) {
+            if (dir.exists() && !dir.deleteRecursively()) ok = false
+        }
+        return ok
     }
 
     private fun deleteDir(dir: File, onDeleted: () -> Unit): Boolean = synchronized(ModelBundleInstaller) {
@@ -187,6 +232,51 @@ class ModelDownloader(
             ) {
                 downloadPaddleAndExtract()
             }
+        }
+    }
+
+    fun triggerHayaiDownload(force: Boolean = false) {
+        if (isHayaiDownloaded && !force) return
+        scope.launch {
+            downloadWithNotifications(
+                progressText = "Downloading Hayai OCR v2.7 (~255 MB)...",
+                successText = "Hayai OCR v2.7 models ready",
+            ) {
+                downloadHayaiModels()
+            }
+        }
+    }
+
+    suspend fun downloadHayaiModels(): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            val destDir = File(context.filesDir, HAYAI_DIR).apply { mkdirs() }
+            for (name in HAYAI_FILES) {
+                val dest = File(destDir, name)
+                if (dest.isFile && dest.length() > 0L) continue
+                val partial = File(destDir, "$name.partial")
+                val request = Request.Builder().url("$HAYAI_BASE_URL$name").build()
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        return@withContext Result.failure(
+                            RuntimeException("Failed downloading $name: HTTP ${response.code}"),
+                        )
+                    }
+                    val body = response.body ?: return@withContext Result.failure(
+                        RuntimeException("Empty response body for $name"),
+                    )
+                    body.byteStream().use { input ->
+                        partial.outputStream().use { output -> input.copyTo(output, bufferSize = 64 * 1024) }
+                    }
+                }
+                if (!partial.renameTo(dest)) {
+                    partial.copyTo(dest, overwrite = true)
+                    partial.delete()
+                }
+            }
+            Injekt.get<HayaiOcrBridge>().invalidateModels()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 

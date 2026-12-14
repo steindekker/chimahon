@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.data.ocr
 
 import android.content.Context
+import android.graphics.Bitmap
 import chimahon.ocr.EngineLine
 import chimahon.ocr.OcrEngine
 import chimahon.ocr.OcrLanguage
@@ -51,6 +52,18 @@ class LocalOcrBridge(private val context: Context) {
     suspend fun recognize(bytes: ByteArray, language: OcrLanguage): List<EngineLine> = engineMutex.withLock {
         if (!isInitialized && !init()) return@withLock emptyList()
         engine?.recognize(bytes, language) ?: emptyList()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    suspend fun recognize(bitmap: Bitmap, language: OcrLanguage): List<EngineLine> = engineMutex.withLock {
+        if (!isInitialized && !init()) return@withLock emptyList()
+        val inst = engine ?: return@withLock emptyList()
+        try {
+            val method = inst.javaClass.getMethod("recognizeBitmap", Bitmap::class.java, OcrLanguage::class.java)
+            (method.invoke(inst, bitmap, language) as? List<EngineLine>) ?: emptyList()
+        } catch (_: NoSuchMethodException) {
+            emptyList()
+        }
     }
 
     suspend fun invalidateModels() = engineMutex.withLock { destroy() }
