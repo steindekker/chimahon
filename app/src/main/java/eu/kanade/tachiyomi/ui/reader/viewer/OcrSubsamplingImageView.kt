@@ -716,35 +716,70 @@ class OcrSubsamplingImageView(
         return isReady && scale > minScale * 1.02f
     }
 
+    private var wheelZoomAnchorSrcX: Float = Float.NaN
+    private var wheelZoomAnchorSrcY: Float = Float.NaN
+    private var wheelZoomAnchorViewX: Float = Float.NaN
+    private var wheelZoomAnchorViewY: Float = Float.NaN
+    private var cursorPanHoldAfterZoom: Boolean = false
+
     /**
-     * Smooth cursor-centered zoom in/out for Ctrl + Mouse Wheel, clamped to [minScale]..[maxScale].
+     * Smooth cursor-centered zoom in/out for Mouse Wheel, clamped to [minScale]..[maxScale].
+     * Locks the source-pixel anchor across chained wheel ticks so multi-notch scrolling zooms
+     * pinpoint-accurately into the exact point under the cursor with zero drift.
      */
     fun zoomByWheel(vScroll: Float, viewX: Float, viewY: Float, eventTime: Long = -1L): Boolean {
         if (!isReady || !isZoomEnabled || vScroll == 0f || width <= 0 || height <= 0) return false
         if (eventTime >= 0L && eventTime == lastProcessedScrollEventTime) return true
         if (eventTime >= 0L) lastProcessedScrollEventTime = eventTime
 
+        stopCursorPan()
+
         val now = SystemClock.uptimeMillis()
-        val baseScale = if (!wheelZoomTargetScale.isNaN() && now - wheelZoomLastTimeMs < WHEEL_ZOOM_CHAIN_MS) {
-            wheelZoomTargetScale
-        } else {
-            scale
-        }
+        val chained = !wheelZoomTargetScale.isNaN() && now - wheelZoomLastTimeMs < WHEEL_ZOOM_CHAIN_MS
+        val cursorMoved = wheelZoomAnchorViewX.isNaN() ||
+            wheelZoomAnchorViewY.isNaN() ||
+            kotlin.math.hypot((viewX - wheelZoomAnchorViewX).toDouble(), (viewY - wheelZoomAnchorViewY).toDouble()) > 16.0
+
+        val baseScale = if (chained) wheelZoomTargetScale else scale
         val factor = Math.pow(WHEEL_ZOOM_STEP_FACTOR.toDouble(), vScroll.toDouble()).toFloat()
         val targetScale = (baseScale * factor).coerceIn(minScale, maxScale)
+
+        // Reuse the locked source anchor during a multi-notch scroll chain so mid-animation
+        // scale/center interpolation never drifts the zoom target away from the cursor.
+        val anchorSrc = if (chained && !cursorMoved && !wheelZoomAnchorSrcX.isNaN() && !wheelZoomAnchorSrcY.isNaN()) {
+            PointF(wheelZoomAnchorSrcX, wheelZoomAnchorSrcY)
+        } else {
+            viewToSourceCoord(viewX, viewY)?.also {
+                wheelZoomAnchorSrcX = it.x
+                wheelZoomAnchorSrcY = it.y
+            }
+        }
+        wheelZoomAnchorViewX = viewX
+        wheelZoomAnchorViewY = viewY
         wheelZoomTargetScale = targetScale
         wheelZoomLastTimeMs = now
+        cursorPanHoldAfterZoom = targetScale > minScale * 1.02f
 
         if (abs(targetScale - scale) < 0.0005f) {
             return true
         }
 
-        val sourcePoint = viewToSourceCoord(viewX, viewY)
-        val targetCenter = if (sourcePoint != null) {
-            PointF(
-                sourcePoint.x - (viewX - width / 2f) / targetScale,
-                sourcePoint.y - (viewY - height / 2f) / targetScale,
-            )
+        val targetCenter = if (anchorSrc != null) {
+            val rawCx = anchorSrc.x - (viewX - width / 2f) / targetScale
+            val rawCy = anchorSrc.y - (viewY - height / 2f) / targetScale
+            val halfVisibleW = width / (2f * targetScale)
+            val halfVisibleH = height / (2f * targetScale)
+            val clampedCx = if (sWidth * targetScale <= width) {
+                sWidth / 2f
+            } else {
+                rawCx.coerceIn(halfVisibleW, (sWidth - halfVisibleW).coerceAtLeast(halfVisibleW))
+            }
+            val clampedCy = if (sHeight * targetScale <= height) {
+                sHeight / 2f
+            } else {
+                rawCy.coerceIn(halfVisibleH, (sHeight - halfVisibleH).coerceAtLeast(halfVisibleH))
+            }
+            PointF(clampedCx, clampedCy)
         } else {
             center ?: return true
         }
@@ -839,6 +874,16 @@ class OcrSubsamplingImageView(
         ) {
             stopCursorPan()
             return false
+        }
+
+        // Keep the exact zoomed spot rock-steady until the cursor intentionally moves away
+        // from where the user zoomed in (> 20px), preventing a snap jump after zooming.
+        if (cursorPanHoldAfterZoom) {
+            val moved = wheelZoomAnchorViewX.isNaN() ||
+                wheelZoomAnchorViewY.isNaN() ||
+                kotlin.math.hypot((viewX - wheelZoomAnchorViewX).toDouble(), (viewY - wheelZoomAnchorViewY).toDouble()) > 20.0
+            if (!moved) return false
+            cursorPanHoldAfterZoom = false
         }
 
         val currentScale = scale.coerceAtLeast(0.01f)
