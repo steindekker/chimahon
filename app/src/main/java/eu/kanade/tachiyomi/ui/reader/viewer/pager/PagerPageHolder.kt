@@ -384,11 +384,101 @@ class PagerPageHolder(
             try {
                 // Short debounce so fast page-flipping cancels before touching the GPU/NPU,
                 // and let the currently selected page enter before offscreen ViewPager neighbors.
+                val isDesktop = chimahon.upscaler.HostAcceleratorClient.isX86Environment()
                 val isCurrentPage = viewer.currentPage == page || viewer.currentPage == extraPage
-                delay(if (isCurrentPage) 120L else 400L)
+                delay(
+                    if (isDesktop) {
+                        if (isCurrentPage) 30L else 120L
+                    } else {
+                        if (isCurrentPage) 120L else 400L
+                    },
+                )
                 ensureActive()
                 val key1 = "${page.chapter.chapter.id}_${page.index}"
                 val key2 = extraPage?.let { "${it.chapter.chapter.id}_${it.index}" }
+
+                // Fast zero-encode/decode path for double-page spreads on desktop: upscale both pages
+                // directly to Bitmaps and composite them in memory instead of round-tripping through
+                // WebP/PNG bytes twice.
+                if (isDesktop && extraPage != null && !viewer.config.dualPageSplit && !page.fullPage) {
+                    val mergedBmp = withIOContext {
+                        val bytes1 = streamFn().use { it.readBytes() }
+                        val bytes2 = streamFn2?.invoke()?.use { it.readBytes() } ?: return@withIOContext null
+                        if (ImageUtil.isAnimatedAndSupported(Buffer().write(bytes1)) ||
+                            ImageUtil.isAnimatedAndSupported(Buffer().write(bytes2))
+                        ) {
+                            return@withIOContext null
+                        }
+                        val bmp1 = MangaUpscaler.upscaleToBitmap(
+                            context = context,
+                            inputBytes = bytes1,
+                            model = model,
+                            cacheKey = key1,
+                            priority = UpscalePriority.VISIBLE,
+                        ) ?: BitmapFactory.decodeByteArray(bytes1, 0, bytes1.size) ?: return@withIOContext null
+                        val bmp2 = MangaUpscaler.upscaleToBitmap(
+                            context = context,
+                            inputBytes = bytes2,
+                            model = model,
+                            cacheKey = key2,
+                            priority = UpscalePriority.VISIBLE,
+                        ) ?: BitmapFactory.decodeByteArray(bytes2, 0, bytes2.size)
+                        if (bmp2 == null) {
+                            bmp1.recycle()
+                            return@withIOContext null
+                        }
+                        try {
+                            val isLTR = (viewer !is R2LPagerViewer) xor viewer.config.invertDoublePages
+                            val centerMargin = calculateCenterMargin(bmp1.height, bmp2.height)
+                            mergedPage1W = bmp1.width
+                            mergedPage1H = bmp1.height
+                            mergedPage2W = bmp2.width
+                            mergedPage2H = bmp2.height
+                            mergedCenterMargin = centerMargin
+                            mergedIsLTR = isLTR
+
+                            val leftBmp = if (isLTR) bmp1 else bmp2
+                            val rightBmp = if (isLTR) bmp2 else bmp1
+                            val totalW = leftBmp.width + centerMargin + rightBmp.width
+                            val totalH = max(leftBmp.height, rightBmp.height)
+                            val maxSwapDim = 6144
+                            if (totalW !in 1..maxSwapDim || totalH !in 1..maxSwapDim) {
+                                return@withIOContext null
+                            }
+                            val combined = Bitmap.createBitmap(totalW, totalH, Bitmap.Config.ARGB_8888)
+                            val canvas = android.graphics.Canvas(combined)
+                            canvas.drawColor(viewer.config.pageCanvasColor)
+                            val leftTop = (totalH - leftBmp.height) / 2f
+                            val rightTop = (totalH - rightBmp.height) / 2f
+                            canvas.drawBitmap(leftBmp, 0f, leftTop, null)
+                            canvas.drawBitmap(rightBmp, (leftBmp.width + centerMargin).toFloat(), rightTop, null)
+                            if (imageConfig.cropBorders && cropRect != null) {
+                                val cropped = cropBitmap(combined, cropRect)
+                                if (cropped !== combined) combined.recycle()
+                                cropped
+                            } else {
+                                combined
+                            }
+                        } finally {
+                            bmp1.recycle()
+                            bmp2.recycle()
+                        }
+                    }
+                    if (mergedBmp != null) {
+                        if (viewer.config.upscalerModel != model) {
+                            mergedBmp.recycle()
+                            return@launch
+                        }
+                        try {
+                            ensureActive()
+                        } catch (e: CancellationException) {
+                            mergedBmp.recycle()
+                            throw e
+                        }
+                        swapUpscaledBitmap(mergedBmp, imageConfig)
+                        return@launch
+                    }
+                }
 
                 // Fast zero-JPEG-roundtrip path for single non-split pages
                 if (extraPage == null && !viewer.config.dualPageSplit) {

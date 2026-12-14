@@ -166,7 +166,7 @@ abstract class PagerViewer(
         pager.isVisible = false // Don't layout the pager yet
         pager.layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         pager.isFocusable = false
-        pager.offscreenPageLimit = 1
+        pager.offscreenPageLimit = if (chimahon.upscaler.HostAcceleratorClient.isX86Environment()) 2 else 1
         pager.id = R.id.reader_pager
         pager.adapter = adapter
         pager.addOnPageChangeListener(pagerListener)
@@ -368,9 +368,11 @@ abstract class PagerViewer(
         val model = config.upscalerModel
         if (model == UpscalerModel.OFF) return
         preloadUpscaleJob = scope.launch {
+            val isDesktop = chimahon.upscaler.HostAcceleratorClient.isX86Environment()
             // Wait for swipe to settle and current page to finish first
-            delay(300)
-            for (offset in 1..3) {
+            delay(if (isDesktop) 100 else 300)
+            val lookahead = if (isDesktop) 6 else 3
+            for (offset in 1..lookahead) {
                 ensureActive()
                 val nextPage = pages.getOrNull(currentIndex + offset) ?: continue
                 val key = "${nextPage.chapter.chapter.id}_${nextPage.index}"
