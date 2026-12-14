@@ -465,21 +465,10 @@ open class ReaderPageImageView @JvmOverloads constructor(
         } else {
             null
         }
-        val currentSnapshot = captureVisibleBitmap()
-        if (currentSnapshot != null) {
-            val overlay = freezeFrameView ?: AppCompatImageView(context).apply {
-                layoutParams = LayoutParams(MATCH_PARENT, MATCH_PARENT)
-                scaleType = android.widget.ImageView.ScaleType.FIT_XY
-                isClickable = false
-                isFocusable = false
-            }.also {
-                freezeFrameView = it
-                addView(it)
-            }
-            overlay.setImageBitmap(currentSnapshot)
-            overlay.isVisible = true
-            overlay.bringToFront()
-        }
+        // ImageSource.bitmap(...) loads synchronously in SubsamplingScaleImageView with no
+        // async tile-decode flicker frame, so capturing a full-resolution software snapshot of
+        // the view on the UI thread is unnecessary and causes ~150ms main-thread stutters on 4K.
+        clearFreezeFrame()
         setImage(BitmapDrawable(resources, bitmap), config)
     }
 
