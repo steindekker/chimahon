@@ -292,8 +292,9 @@ class PagerPageHolder(
                             } else {
                                 null to false
                             }
-                            if (isDesktop && src2 != null && !page.fullPage && !viewer.config.imageCropBorders && !viewer.config.automaticBackground && !viewer.config.panelNavigation) {
-                                directMergedBitmap = mergePagesToBitmap(src1, src2)
+                            if (src2 != null && !page.fullPage && !viewer.config.imageCropBorders && !viewer.config.automaticBackground && !viewer.config.panelNavigation) {
+                                val maxSwapDim = if (isDesktop) 6144 else 4096
+                                directMergedBitmap = mergePagesToBitmap(src1, src2, maxSwapDim)
                                 if (directMergedBitmap != null) {
                                     Buffer() to (pending1 || pending2)
                                 } else {
@@ -415,10 +416,10 @@ class PagerPageHolder(
                 val key1 = "${page.chapter.chapter.id}_${page.index}"
                 val key2 = extraPage?.let { "${it.chapter.chapter.id}_${it.index}" }
 
-                // Fast zero-encode/decode path for double-page spreads on desktop: upscale both pages
-                // directly to Bitmaps and composite them in memory instead of round-tripping through
-                // WebP/PNG bytes twice.
-                if (isDesktop && extraPage != null && !viewer.config.dualPageSplit && !page.fullPage) {
+                // Fast zero-encode/decode path for double-page spreads: upscale both pages
+                // directly to Bitmaps, composite in memory, and upload to HARDWARE off the UI thread.
+                if (extraPage != null && !viewer.config.dualPageSplit && !page.fullPage) {
+                    val maxSwapDim = if (isDesktop) 6144 else 4096
                     val mergedBmp = withIOContext {
                         val bytes1 = streamFn().use { it.readBytes() }
                         val bytes2 = streamFn2?.invoke()?.use { it.readBytes() } ?: return@withIOContext null
@@ -459,7 +460,6 @@ class PagerPageHolder(
                             val rightBmp = if (isLTR) bmp2 else bmp1
                             val totalW = leftBmp.width + centerMargin + rightBmp.width
                             val totalH = max(leftBmp.height, rightBmp.height)
-                            val maxSwapDim = 6144
                             if (totalW !in 1..maxSwapDim || totalH !in 1..maxSwapDim) {
                                 return@withIOContext null
                             }
@@ -539,9 +539,14 @@ class PagerPageHolder(
                         bmp.recycle()
                         throw e
                     }
-                    val maxSwapDim = if (chimahon.upscaler.HostAcceleratorClient.isX86Environment()) 6144 else 4096
+                    val maxSwapDim = if (isDesktop) 6144 else 4096
                     if (bmp.width <= maxSwapDim && bmp.height <= maxSwapDim) {
-                        swapUpscaledBitmap(bmp, imageConfig)
+                        val hwBmp = withIOContext { toHardwareBitmap(bmp) }
+                        if (viewer.config.upscalerModel != model) {
+                            hwBmp.recycle()
+                            return@launch
+                        }
+                        swapUpscaledBitmap(hwBmp, imageConfig)
                         return@launch
                     } else {
                         bmp.recycle()
@@ -859,7 +864,11 @@ class PagerPageHolder(
      * Direct in-memory Bitmap merge for desktop spreads (avoids PNG/JPEG re-encoding and
      * second decode through ImageDecoder / HardwareBitmap). Returns null to fall back to [mergePages].
      */
-    private fun mergePagesToBitmap(imageSource: BufferedSource, imageSource2: BufferedSource): Bitmap? {
+    private fun mergePagesToBitmap(
+        imageSource: BufferedSource,
+        imageSource2: BufferedSource,
+        maxSwapDim: Int,
+    ): Bitmap? {
         if (ImageUtil.isAnimatedAndSupported(imageSource.peek()) ||
             ImageUtil.isAnimatedAndSupported(imageSource2.peek())
         ) {
@@ -887,7 +896,7 @@ class PagerPageHolder(
             val rightBmp = if (isLTR) b2 else b1
             val totalW = leftBmp.width + centerMargin + rightBmp.width
             val totalH = max(leftBmp.height, rightBmp.height)
-            if (totalW !in 1..6144 || totalH !in 1..6144) return null
+            if (totalW !in 1..maxSwapDim || totalH !in 1..maxSwapDim) return null
 
             mergedPage1W = b1.width
             mergedPage1H = b1.height
