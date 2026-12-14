@@ -335,6 +335,28 @@ data object DictionaryTab : Tab {
                         sessionManager = sessionManager,
                     )
 
+                    val fallbackKanjiJsons = if (lookupResult.results.isEmpty()) {
+                        val trimmed = rawQuery.trim()
+                        val firstCp = if (trimmed.isNotEmpty()) trimmed.codePointAt(0) else 0
+                        if (firstCp != 0 && Character.UnicodeScript.of(firstCp) == Character.UnicodeScript.HAN) {
+                            val paths = getDictionaryPaths(context, activeProfile)
+                            if (paths.kanjiPaths.isNotEmpty()) {
+                                sessionManager.warmUp(paths)
+                                val kanjiChar = String(Character.toChars(firstCp))
+                                val kanjiResult = sessionManager.queryKanji(kanjiChar)
+                                kanjiResult?.entries
+                                    ?.takeIf { it.isNotEmpty() }
+                                    ?.map { e -> buildKanjiEntryJson(kanjiResult.character, e).toString() }
+                            } else {
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                    } else {
+                        null
+                    }
+
                     initialFrame = TabLookupFrame(
                         query = rawQuery,
                         results = lookupResult.results,
@@ -342,8 +364,9 @@ data object DictionaryTab : Tab {
                         mediaDataUris = lookupResult.mediaDataUris,
                         existingExpressions = emptySet(),
                         existingCardIds = emptyMap(),
+                        entryJsons = fallbackKanjiJsons,
                     )
-                    lookupError = lookupResult.error
+                    lookupError = if (fallbackKanjiJsons != null) null else lookupResult.error
                 }
 
                 // Truncate forward history, then push initial results IMMEDIATELY

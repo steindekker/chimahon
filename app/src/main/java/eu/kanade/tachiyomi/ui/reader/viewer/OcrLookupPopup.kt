@@ -581,8 +581,22 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         renderPreparation = null
         contentReady = false
 
+        fun resolveFallbackKanjiJsons(raw: String): List<String>? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return null
+            val firstCp = trimmed.codePointAt(0)
+            if (Character.UnicodeScript.of(firstCp) != Character.UnicodeScript.HAN) return null
+            val paths = runCatching { getDictionaryPaths(context, activeProfile) }.getOrNull() ?: return null
+            if (paths.kanjiPaths.isEmpty()) return null
+            val kanjiChar = String(Character.toChars(firstCp))
+            val kanjiResult = runCatching { repository.queryKanji(kanjiChar) }.getOrNull() ?: return null
+            if (kanjiResult.entries.isEmpty()) return null
+            return kanjiResult.entries.map { e -> buildKanjiEntryJson(kanjiResult.character, e).toString() }
+        }
+
         fun handleResult(result: chimahon.DictionaryRepository.LookupResult2, orderedResults: List<LookupResult>, lookupStart: Long,
-            preparedCards: DictionaryCardPreparation? = null, preparedSlot: DictionaryPlanSlot? = null) {
+            preparedCards: DictionaryCardPreparation? = null, preparedSlot: DictionaryPlanSlot? = null,
+            fallbackKanjiJsons: List<String>? = null) {
             chimahon.diagnostics.LookupProfiler.mark(result.profilingId, "popup.main.resume")
             chimahon.diagnostics.LookupProfiler.mark(result.profilingId, "popup.renderer",
                 "renderer=$rendererLabel generation=$generation recursive=$isRecursive")
@@ -591,7 +605,8 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 preparedSlot?.cancel()
                 return
             }
-            if (isRecursive && result.results.isEmpty()) {
+            val effectiveKanjiJsons = if (orderedResults.isEmpty()) fallbackKanjiJsons?.takeIf { it.isNotEmpty() } else null
+            if (isRecursive && result.results.isEmpty() && effectiveKanjiJsons == null) {
                 preparedCards?.cancel()
                 preparedSlot?.cancel()
                 // A miss leaves the parent frame active, including its freshness gate.
@@ -611,8 +626,11 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 styles = result.styles,
                 mediaDataUris = result.mediaDataUris,
                 existingExpressions = emptySet(),
+                entryJsons = effectiveKanjiJsons,
                 profilingId = result.profilingId,
-                planSlot = if (nativeLookup) preparedSlot else null,
+                planSlot = if (nativeLookup) {
+                    preparedSlot ?: if (effectiveKanjiJsons != null) DictionaryPlanSlot(scope) else null
+                } else null,
             )
 
             // Truncate any forward history past the current index, then push
@@ -637,6 +655,11 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                     scope.launch(Dispatchers.Main) {
                         onTermMatched?.invoke(charCount, matchOffset)
                     }
+                }
+            } else if (!isRecursive && effectiveKanjiJsons != null) {
+                val matchOffset = finalQuery.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+                scope.launch(Dispatchers.Main) {
+                    onTermMatched?.invoke(1, matchOffset)
                 }
             }
 
@@ -728,6 +751,9 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                             resolveSourceTitle = { getDictionarySourceTitle(context, it) },
                         )
                     } else null
+                    val fallbackKanjiJsons = if (ordered.isEmpty() && entryJsons == null) {
+                        resolveFallbackKanjiJsons(finalQuery)
+                    } else null
                     val slot = if (canPrepare && ordered.isNotEmpty() && planBuilder != null) {
                         /* Started through a slot so its first card can be published to the popup
                            before the whole plan is ready. */
@@ -736,7 +762,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                                 result.profilingId, preparation, entryJsons)
                         }
                     } else null
-                    Result.success(result to Triple(ordered, preparation, slot))
+                    Result.success(Pair(result to fallbackKanjiJsons, Triple(ordered, preparation, slot)))
                 } catch (error: Exception) {
                     preparation?.cancel()
                     if (error is CancellationException) throw error
@@ -748,10 +774,11 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             scope.launch {
                 errorMessage = null
                 try {
-                    val (result, prepared) = preparing.await().getOrThrow()
+                    val (resultAndKanji, prepared) = preparing.await().getOrThrow()
+                    val (result, fallbackKanjiJsons) = resultAndKanji
                     val (orderedResults, preparedCards, preparedPlanSlot) = prepared
                     if (generation == lookupGeneration) ownedLookup = null
-                    handleResult(result, orderedResults, lookupStart, preparedCards, preparedPlanSlot)
+                    handleResult(result, orderedResults, lookupStart, preparedCards, preparedPlanSlot, fallbackKanjiJsons)
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     if (generation != lookupGeneration) return@launch
@@ -771,8 +798,11 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
                 val result = deferred.getCompleted()
                 val orderedResults = chimahon.diagnostics.LookupProfiler.section(result.profilingId, "results.order") { orderLookupResultsForDisplay(result.results, activeProfile, context) }
+                val fallbackKanjiJsons = if (orderedResults.isEmpty() && entryJsons == null) {
+                    resolveFallbackKanjiJsons(finalQuery)
+                } else null
                 if (generation == lookupGeneration) ownedLookup = null
-                handleResult(result, orderedResults, lookupStart)
+                handleResult(result, orderedResults, lookupStart, fallbackKanjiJsons = fallbackKanjiJsons)
             } catch (e: Exception) {
                 if (generation != lookupGeneration) return
                 errorMessage = e.message ?: "Lookup failed"
