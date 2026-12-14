@@ -147,8 +147,12 @@ import eu.kanade.tachiyomi.ui.reader.setting.ReaderOrientation
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderSettingsScreenModel
 import eu.kanade.tachiyomi.ui.reader.setting.ReadingMode
+import eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrLookupPopup
+import eu.kanade.tachiyomi.ui.reader.viewer.OcrPopupDesktopController
 import eu.kanade.tachiyomi.ui.reader.viewer.ReaderProgressIndicator
+import chimahon.upscaler.HostAcceleratorClient
+import chimahon.upscaler.UpscalerModel
 import eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerConfig
 import eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerPageHolder
 import eu.kanade.tachiyomi.ui.reader.viewer.pager.PagerViewer
@@ -256,8 +260,12 @@ class ReaderActivity : BaseActivity() {
 
     private var ocrPopupState by mutableStateOf<OcrPopupState?>(null)
     private var ocrPopupVisible by mutableStateOf(false)
+    private val ocrPopupDesktopController = OcrPopupDesktopController()
     /** Entry navigator published by the native dictionary popup, for volume-key parity. */
     private var ocrNativeNavigate: ((Int) -> Unit)? = null
+    private var lastActiveUpscalerModel: UpscalerModel = UpscalerModel.HOSHI_RESUNET_2X
+    private var consumedEscapeDown = false
+    private var consumedDesktopKeyDownCode: Int? = null
     private var ocrSelectionPanelState by mutableStateOf<OcrSelectionPanelState?>(null)
     private var ocrRegionSelecting by mutableStateOf(false)
     private var ocrRegionScanning by mutableStateOf(false)
@@ -788,20 +796,7 @@ class ReaderActivity : BaseActivity() {
         }
 
         BackHandler(enabled = ocrPopupVisible) {
-            ocrPopupVisible = false
-            // Also clear the visual highlight on whichever webtoon page has an active block.
-            val viewer = viewModel.state.value.viewer
-            if (viewer is WebtoonViewer) {
-                for (i in 0 until viewer.recycler.childCount) {
-                    val h = viewer.recycler.getChildViewHolder(
-                        viewer.recycler.getChildAt(i),
-                    ) as? WebtoonPageHolder
-                    if (h != null && h.hasActiveOcrBlock) {
-                        h.dismissActiveOcrBlock()
-                        break
-                    }
-                }
-            }
+            dismissOcrPopup()
         }
 
         BackHandler(enabled = ocrSelectionPanelState != null) {
@@ -825,7 +820,7 @@ class ReaderActivity : BaseActivity() {
                 fullText = popupState?.fullText ?: "",
                 charOffset = popupState?.charOffset ?: 0,
                 onDismiss = {
-                    ocrPopupVisible = false
+                    dismissOcrPopup()
                 },
                 webView = defaultWebView,
                 repository = popupState?.repository ?: defaultRepo,
@@ -915,6 +910,7 @@ class ReaderActivity : BaseActivity() {
                     }
                 },
                 titleId = viewModel.state.value.manga?.id?.toString(),
+                desktopController = ocrPopupDesktopController,
             )
         }
 
@@ -1105,6 +1101,9 @@ class ReaderActivity : BaseActivity() {
     }
 
     override fun onPause() {
+        DesktopInputState.clear()
+        consumedEscapeDown = false
+        consumedDesktopKeyDownCode = null
         lifecycleScope.launchNonCancellable {
             viewModel.updateHistory()
         }
@@ -1139,6 +1138,10 @@ class ReaderActivity : BaseActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             setMenuVisibility(viewModel.state.value.menuVisible)
+        } else {
+            DesktopInputState.clear()
+            consumedEscapeDown = false
+            consumedDesktopKeyDownCode = null
         }
     }
 
@@ -1279,8 +1282,37 @@ class ReaderActivity : BaseActivity() {
         return kotlin.math.hypot(getX(0) - getX(1), getY(0) - getY(1))
     }
 
+    private fun dismissOcrPopup() {
+        ocrPopupVisible = false
+        when (val viewer = viewModel.state.value.viewer) {
+            is WebtoonViewer -> {
+                for (i in 0 until viewer.recycler.childCount) {
+                    val h = viewer.recycler.getChildViewHolder(
+                        viewer.recycler.getChildAt(i),
+                    ) as? WebtoonPageHolder
+                    if (h != null && h.hasActiveOcrBlock) {
+                        h.dismissActiveOcrBlock()
+                        break
+                    }
+                }
+            }
+            is PagerViewer -> {
+                for (i in 0 until viewer.pager.childCount) {
+                    val h = viewer.pager.getChildAt(i) as? PagerPageHolder
+                    if (h != null && h.hasActiveOcrBlock) {
+                        h.dismissActiveOcrBlock()
+                        break
+                    }
+                }
+            }
+        }
+    }
+
     private fun toggleOcrFromReader() {
         val enabled = viewModel.toggleOcrEnabled()
+        if (!enabled) {
+            dismissOcrPopup()
+        }
         if (enabled) {
             DictionaryPopupWebViewWarmup.warm(this, cachedActiveProfile?.languageCode.orEmpty())
             lifecycleScope.launchIO {
@@ -1308,6 +1340,43 @@ class ReaderActivity : BaseActivity() {
         menuToggleToast = toast(
             if (enabled) MR.strings.action_enable_ocr else MR.strings.action_disable_ocr,
         )
+    }
+
+    private fun toggleUpscalerFromReader() {
+        val pref = readerPreferences.imageUpscalerModel()
+        val current = pref.get()
+        val next = if (current == UpscalerModel.OFF) {
+            lastActiveUpscalerModel.takeIf { it != UpscalerModel.OFF } ?: UpscalerModel.HOSHI_RESUNET_2X
+        } else {
+            lastActiveUpscalerModel = current
+            UpscalerModel.OFF
+        }
+        pref.set(next)
+        menuToggleToast?.cancel()
+        val label = when (next) {
+            UpscalerModel.OFF -> stringResource(MR.strings.pref_image_upscaler_off)
+            UpscalerModel.HOSHI_RESUNET_2X -> if (HostAcceleratorClient.isX86Environment()) {
+                "Hoshi Kanji v5.1 Pro 2x (Host GPU)"
+            } else {
+                stringResource(MR.strings.pref_image_upscaler_hoshi_resunet)
+            }
+            UpscalerModel.MANGAJANAI_1200P_2X -> stringResource(MR.strings.pref_image_upscaler_mangajanai)
+            UpscalerModel.ILLUSTRATIONJANAI_V3_2X -> stringResource(MR.strings.pref_image_upscaler_illustrationjanai)
+            UpscalerModel.MANGAJANAI_SPAN96_2X -> stringResource(MR.strings.pref_image_upscaler_mangajanai_span96)
+            UpscalerModel.MANGAJANAI_SPAN48_2X -> stringResource(MR.strings.pref_image_upscaler_mangajanai_span48)
+            UpscalerModel.ANIMEJANAI_V3_SHARP_2X -> stringResource(MR.strings.pref_image_upscaler_animejanai)
+            UpscalerModel.REALCUGAN_PRO_2X -> stringResource(MR.strings.pref_image_upscaler_realcugan)
+            UpscalerModel.REALESRGAN_ANIME_2X -> stringResource(MR.strings.pref_image_upscaler_realesrgan)
+        }
+        menuToggleToast = toast("Upscaler: $label")
+    }
+
+    private fun isTextInputFocused(): Boolean {
+        val focused = currentFocus ?: return false
+        if (focused is android.widget.EditText) return true
+        // WebView reports onCheckIsTextEditor()=true even when displaying read-only dictionary HTML.
+        if (focused is android.webkit.WebView) return false
+        return focused.onCheckIsTextEditor()
     }
 
     private fun selectOcrSourceFromReader(source: ReaderOcrSource) {
@@ -1346,13 +1415,18 @@ class ReaderActivity : BaseActivity() {
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
-        if (ocrRegionSelecting) return super.onKeyUp(keyCode, event)
-        if (keyCode == KeyEvent.KEYCODE_N) {
-            loadNextChapter()
-            return true
-        } else if (keyCode == KeyEvent.KEYCODE_P) {
-            loadPreviousChapter()
-            return true
+        if (ocrRegionSelecting || ocrSelectionPanelState != null || viewModel.state.value.dialog != null || isTextInputFocused()) {
+            return super.onKeyUp(keyCode, event)
+        }
+        val noCommandModifiers = event == null || (!event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed)
+        if (noCommandModifiers) {
+            if (keyCode == KeyEvent.KEYCODE_N) {
+                loadNextChapter()
+                return true
+            } else if (keyCode == KeyEvent.KEYCODE_P) {
+                loadPreviousChapter()
+                return true
+            }
         }
         return super.onKeyUp(keyCode, event)
     }
@@ -1361,14 +1435,70 @@ class ReaderActivity : BaseActivity() {
      * Dispatches a key event. If the viewer doesn't handle it, call the default implementation.
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        DesktopInputState.onKeyEvent(event)
+
+        val isDown = event.action == KeyEvent.ACTION_DOWN
+        val isUp = event.action == KeyEvent.ACTION_UP
+
+        // Always swallow the matching ACTION_UP for Escape / desktop shortcuts we already handled on ACTION_DOWN.
+        if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && isUp && consumedEscapeDown) {
+            consumedEscapeDown = false
+            return true
+        }
+        if (isUp && consumedDesktopKeyDownCode == event.keyCode) {
+            consumedDesktopKeyDownCode = null
+            return true
+        }
+
         if (ocrSelectionPanelState != null || ocrRegionSelecting) {
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE && isDown) {
+                if (event.repeatCount == 0) {
+                    if (ocrSelectionPanelState != null) {
+                        dismissOcrSelectionPanel()
+                    } else if (ocrRegionSelecting) {
+                        cancelOcrRegion()
+                    }
+                }
+                consumedEscapeDown = true
+                return true
+            }
             return super.dispatchKeyEvent(event)
         }
 
-        // Chimahon: Redirect volume keys to the OCR popup if it's active
+        if (viewModel.state.value.dialog != null || isTextInputFocused()) {
+            return super.dispatchKeyEvent(event)
+        }
+
+        val noCommandModifiers = !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
+
+        // Chimahon: Desktop shortcuts & volume-key navigation while OCR popup is active
         if (ocrPopupVisible) {
+            if (event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                if (isDown) {
+                    if (event.repeatCount == 0) {
+                        if (ocrPopupDesktopController.dismissTopmost?.invoke() != true) {
+                            dismissOcrPopup()
+                        }
+                    }
+                    consumedEscapeDown = true
+                }
+                return true
+            }
+            if (noCommandModifiers &&
+                (event.keyCode == KeyEvent.KEYCODE_A ||
+                    event.keyCode == KeyEvent.KEYCODE_ENTER ||
+                    event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+            ) {
+                if (isDown) {
+                    if (event.repeatCount == 0) {
+                        ocrPopupDesktopController.mineCurrentEntry?.invoke()
+                    }
+                    consumedDesktopKeyDownCode = event.keyCode
+                }
+                return true
+            }
             ocrPopupState?.let {
-                if (event.action == KeyEvent.ACTION_DOWN &&
+                if (isDown &&
                     Injekt.get<DictionaryPreferences>().volumeKeyNavigation().get()
                 ) {
                     val webViewRenderer = Injekt.get<DictionaryPreferences>().renderer().get() ==
@@ -1395,6 +1525,29 @@ class ReaderActivity : BaseActivity() {
             }
         }
 
+        if (noCommandModifiers) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_O -> {
+                    if (isDown) {
+                        if (event.repeatCount == 0) {
+                            toggleOcrFromReader()
+                        }
+                        consumedDesktopKeyDownCode = event.keyCode
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_U -> {
+                    if (isDown) {
+                        if (event.repeatCount == 0) {
+                            toggleUpscalerFromReader()
+                        }
+                        consumedDesktopKeyDownCode = event.keyCode
+                    }
+                    return true
+                }
+            }
+        }
+
         val handled = viewModel.state.value.viewer?.handleKeyEvent(event) ?: false
         return handled || super.dispatchKeyEvent(event)
     }
@@ -1404,7 +1557,10 @@ class ReaderActivity : BaseActivity() {
      * implementation.
      */
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
-        if (ocrSelectionPanelState != null || ocrRegionSelecting) {
+        if (ocrSelectionPanelState != null || ocrRegionSelecting || viewModel.state.value.dialog != null) {
+            return super.dispatchGenericMotionEvent(event)
+        }
+        if (ocrPopupVisible && ocrPopupDesktopController.containsScreenPoint(event.rawX, event.rawY)) {
             return super.dispatchGenericMotionEvent(event)
         }
 
@@ -2537,7 +2693,7 @@ class ReaderActivity : BaseActivity() {
         }
 
         try {
-            val bridge = chimahon.anki.AnkiDroidBridge(this)
+            val bridge = chimahon.anki.AnkiBridgeFactory.create(this)
             val hash = try {
                 java.security.MessageDigest.getInstance("SHA-1").digest(processedBytes).joinToString("") { "%02x".format(it) }.take(12)
             } catch (e: Exception) {

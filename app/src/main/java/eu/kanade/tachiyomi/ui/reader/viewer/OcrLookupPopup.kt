@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.ui.reader.viewer
 
 import android.graphics.Bitmap
+import android.graphics.RectF
 import android.os.Build
 import android.util.Log
 import android.webkit.WebView
@@ -48,8 +49,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
@@ -151,6 +155,26 @@ private data class RecursivePopupRequest(
 )
 
 
+/**
+ * Host-side controller bridging desktop keyboard shortcuts and pointer hit-testing
+ * with the live [OcrLookupPopup] instance without adding extra Compose state churn.
+ */
+class OcrPopupDesktopController {
+    /** Triggers Anki card creation for the currently displayed entry. Returns true if handled. */
+    var mineCurrentEntry: (() -> Boolean)? = null
+    /** Dismisses the topmost active popup layer (mine sheet -> recursive child -> root). */
+    var dismissTopmost: (() -> Boolean)? = null
+    /** Current screen-space bounds of the visible popup card (matching MotionEvent.rawX/rawY). */
+    var popupScreenBounds: RectF? = null
+    /** Optional active recursive child popup controller. */
+    var childController: OcrPopupDesktopController? = null
+
+    fun containsScreenPoint(rawX: Float, rawY: Float): Boolean {
+        if (childController?.containsScreenPoint(rawX, rawY) == true) return true
+        return popupScreenBounds?.contains(rawX, rawY) == true
+    }
+}
+
 private data class OcrLookupPopupParams(
     val visible: Boolean,
     val lookupString: String,
@@ -185,6 +209,7 @@ private data class OcrLookupPopupParams(
     val onNativeNavigateReady: (((Int) -> Unit)?) -> Unit,
     val modifier: Modifier,
     val titleId: String?,
+    val desktopController: OcrPopupDesktopController?,
 )
 
 @Composable
@@ -223,8 +248,9 @@ fun OcrLookupPopup(
     onNativeNavigateReady: (((Int) -> Unit)?) -> Unit = {},
     modifier: Modifier = Modifier,
     titleId: String? = null,
+    desktopController: OcrPopupDesktopController? = null,
 ) {
-    // Keep the 33-parameter public signature as a thin wrapper so neither this method nor the
+    // Keep the public signature as a thin wrapper so neither this method nor the
     // body exceeds 256 DEX registers (which triggers an R8/D8 register-truncation VerifyError on
     // the 2nd $default bitmask parameter).
     OcrLookupPopupImpl(
@@ -262,6 +288,7 @@ fun OcrLookupPopup(
             onNativeNavigateReady = onNativeNavigateReady,
             modifier = modifier,
             titleId = titleId,
+            desktopController = desktopController,
         ),
     )
 }
@@ -303,6 +330,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         onNativeNavigateReady,
         modifier,
         titleId,
+        desktopController,
     ) = params
     chimahon.diagnostics.LookupProfiler.mark(chimahon.diagnostics.LookupProfiler.latestRequestId, "popup.compose.begin")
     val context = LocalContext.current
@@ -923,7 +951,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                     if (noteIds.isEmpty()) return@launch
                     withContext(kotlinx.coroutines.Dispatchers.Main) {
                         updateStatus(expression, noteIds.first())
-                        chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(noteIds)
+                        chimahon.anki.AnkiBridgeFactory.create(context).guiBrowseNotes(noteIds)
                     }
                 } finally {
                     withContext(kotlinx.coroutines.Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
@@ -993,7 +1021,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                                 }
                                 is AnkiResult.OpenCard -> {
                                     updateStatus(result.term.expression, ankiResult.noteId)
-                                    chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
+                                    chimahon.anki.AnkiBridgeFactory.create(context).guiBrowseNotes(ankiResult.noteIds)
                                 }
                                 else -> {}
                             }
@@ -1102,7 +1130,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                             }
                             is AnkiResult.OpenCard -> {
                                 updateStatus(result.term.expression, ankiResult.noteId)
-                                chimahon.anki.AnkiDroidBridge(context).guiBrowseNotes(ankiResult.noteIds)
+                                chimahon.anki.AnkiBridgeFactory.create(context).guiBrowseNotes(ankiResult.noteIds)
                             }
                             is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
                             is AnkiResult.Error -> context.toast(
@@ -1181,6 +1209,91 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             { a, b, c, d -> onAnkiQuickAddRef.value?.invoke(a, b, c, d) }
         } else {
             null
+        }
+    }
+
+    val childDesktopController = remember { OcrPopupDesktopController() }
+    val mineCurrentEntryAction = rememberUpdatedState {
+        if (!visible || pendingMineOptions != null) {
+            false
+        } else if (childPopupRequest != null) {
+            childDesktopController.mineCurrentEntry?.invoke() == true
+        } else if (!ankiEnabled) {
+            context.toast(MR.strings.anki_not_configured)
+            true
+        } else if (results.isEmpty()) {
+            false
+        } else {
+            var targetIndex = 0
+            if (rendererMode == DictionaryPreferences.RENDERER_COMPOSE && historyScrollState != null) {
+                val info = historyScrollState.layoutInfo
+                if (info.visibleItemsInfo.isNotEmpty()) {
+                    var currentItemIdx = info.visibleItemsInfo.first().index
+                    var closest = Int.MAX_VALUE
+                    for (item in info.visibleItemsInfo) {
+                        val dist = kotlin.math.abs(item.offset)
+                        if (dist < closest) {
+                            closest = dist
+                            currentItemIdx = item.index
+                        }
+                    }
+                    val plan = currentFrame?.planSlot?.current()?.ready()
+                        ?: currentFrame?.planSlot?.partial?.value
+                    val cardResultIdx = plan?.nativeCards?.getOrNull(currentItemIdx)?.card?.resultIndex
+                    targetIndex = when {
+                        cardResultIdx != null && cardResultIdx in results.indices -> cardResultIdx
+                        currentItemIdx in results.indices -> currentItemIdx
+                        else -> 0
+                    }
+                }
+            }
+            performAnkiLookup(
+                index = targetIndex,
+                glossaryIndex = null,
+                selectedDict = null,
+                popupSelection = null,
+                forceOpen = false,
+            )
+            true
+        }
+    }
+    val dismissTopmostAction = rememberUpdatedState {
+        when {
+            pendingMineOptions != null -> {
+                pendingMineOptions = null
+                true
+            }
+            childPopupRequest != null -> {
+                if (childDesktopController.dismissTopmost?.invoke() != true) {
+                    childPopupRequest = null
+                    nativeRecursiveSelection.clear()
+                    webView?.evaluateJavascript(
+                        "window.DictionaryRenderer && window.DictionaryRenderer.clearRecursiveSelection();",
+                        null,
+                    )
+                }
+                true
+            }
+            visible -> {
+                dismissPopup()
+                true
+            }
+            else -> false
+        }
+    }
+    androidx.compose.runtime.DisposableEffect(desktopController) {
+        if (desktopController != null) {
+            desktopController.mineCurrentEntry = { mineCurrentEntryAction.value() }
+            desktopController.dismissTopmost = { dismissTopmostAction.value() }
+            desktopController.childController = childDesktopController
+        }
+        onDispose {
+            if (desktopController != null) {
+                desktopController.mineCurrentEntry = null
+                desktopController.dismissTopmost = null
+                desktopController.popupScreenBounds = null
+                desktopController.childController = null
+            }
         }
     }
 
@@ -1418,6 +1531,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
 
     LaunchedEffect(visible) {
         if (!visible) {
+            desktopController?.popupScreenBounds = null
             nativeRecursiveSelection.clear()
             resultPreparation?.cancel()
             resultPreparation = null
@@ -1842,10 +1956,30 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
     @Composable
     fun PopupContent() {
         val swipeThreshold = with(density) { popupSwipeThresholdPref.dp.toPx() }
+        val hostView = LocalView.current
         Surface(
             modifier = modifier
                 .width(actualWidthDp)
                 .height(actualHeightDp)
+                .onGloballyPositioned { coords ->
+                    if (desktopController != null) {
+                        if (visible) {
+                            val posInRoot = coords.positionInRoot()
+                            val loc = IntArray(2)
+                            hostView.getLocationOnScreen(loc)
+                            val left = loc[0] + posInRoot.x
+                            val top = loc[1] + posInRoot.y
+                            desktopController.popupScreenBounds = RectF(
+                                left,
+                                top,
+                                left + coords.size.width,
+                                top + coords.size.height,
+                            )
+                        } else {
+                            desktopController.popupScreenBounds = null
+                        }
+                    }
+                }
                 // Reveal state is read in the draw phase on purpose: flipping `contentReady` must
                 // repaint, not recompose the popup (it was one of the 4.25 compositions per open).
                 .graphicsLayer {
@@ -2172,6 +2306,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             initialEntryJsons = request.entryJsons,
             isRecursiveChild = true,
             titleId = titleId,
+            desktopController = childDesktopController,
         )
     }
 

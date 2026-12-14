@@ -212,6 +212,24 @@ class WebtoonRecyclerView @JvmOverloads constructor(
         scaleTo(currentScale * scaleFactor)
     }
 
+    fun zoomByWheel(vScroll: Float, focusX: Float? = null, focusY: Float? = null): Boolean {
+        if (vScroll == 0f) return false
+        val oldScale = currentScale
+        val oldX = x
+        val oldY = y
+        val factor = Math.pow(1.15, vScroll.toDouble()).toFloat()
+        val targetScale = (oldScale * factor).coerceIn(minRate, MAX_SCALE_RATE)
+        scaleTo(targetScale)
+        if (focusX != null && focusY != null && currentScale > DEFAULT_RATE && oldScale > 0f) {
+            val ratio = currentScale / oldScale
+            val targetX = focusX - halfWidth - (focusX - oldX - halfWidth) * ratio
+            val targetY = focusY - halfHeight - (focusY - oldY - halfHeight) * ratio
+            x = getPositionX(targetX)
+            y = getPositionY(targetY)
+        }
+        return true
+    }
+
     fun scaleTo(scale: Float) {
         // KMK <--
         currentScale = scale

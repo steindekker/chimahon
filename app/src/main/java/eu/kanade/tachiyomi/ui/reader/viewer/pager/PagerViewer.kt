@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.reader.viewer.pager
 
 import android.graphics.PointF
 import android.graphics.RectF
+import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -27,6 +28,7 @@ import eu.kanade.tachiyomi.ui.reader.model.InsertPage
 import eu.kanade.tachiyomi.ui.reader.model.ReaderItem
 import eu.kanade.tachiyomi.ui.reader.model.ReaderPage
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
+import eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrPageRegion
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
@@ -62,6 +64,7 @@ abstract class PagerViewer(
     val scope = MainScope()
 
     private var preloadUpscaleJob: Job? = null
+    private var lastWheelPageTurnMs: Long = 0L
 
     var onShowOcrPopup: (
         (
@@ -678,8 +681,10 @@ abstract class PagerViewer(
      * if the event was handled, false otherwise.
      */
     override fun handleKeyEvent(event: KeyEvent): Boolean {
+        val isDown = event.action == KeyEvent.ACTION_DOWN
         val isUp = event.action == KeyEvent.ACTION_UP
         val ctrlPressed = event.metaState.and(KeyEvent.META_CTRL_ON) > 0
+        val noCommandModifiers = !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
 
         when (event.keyCode) {
             KeyEvent.KEYCODE_VOLUME_DOWN -> {
@@ -710,10 +715,42 @@ abstract class PagerViewer(
             KeyEvent.KEYCODE_DPAD_UP -> if (isUp) moveUp()
             KeyEvent.KEYCODE_PAGE_DOWN -> if (isUp) moveDown()
             KeyEvent.KEYCODE_PAGE_UP -> if (isUp) moveUp()
+            KeyEvent.KEYCODE_SPACE -> {
+                if (!noCommandModifiers) return false
+                if (isDown && event.repeatCount == 0) {
+                    if (event.isShiftPressed) moveToPrevious() else moveToNext()
+                }
+            }
+            KeyEvent.KEYCODE_J -> {
+                if (!noCommandModifiers) return false
+                if (isDown && event.repeatCount == 0) {
+                    moveToNext()
+                }
+            }
+            KeyEvent.KEYCODE_K -> {
+                if (!noCommandModifiers) return false
+                if (isDown && event.repeatCount == 0) {
+                    moveToPrevious()
+                }
+            }
             KeyEvent.KEYCODE_MENU -> if (isUp) activity.toggleMenu()
             else -> return false
         }
         return true
+    }
+
+    private fun findPageHolderAtScreenCoords(rawX: Float, rawY: Float): Triple<PagerPageHolder, Float, Float>? {
+        val loc = IntArray(2)
+        for (child in pager.children) {
+            val holder = child as? PagerPageHolder ?: continue
+            holder.getLocationOnScreen(loc)
+            val localX = rawX - loc[0]
+            val localY = rawY - loc[1]
+            if (localX >= 0f && localX <= holder.width && localY >= 0f && localY <= holder.height) {
+                return Triple(holder, localX, localY)
+            }
+        }
+        return null
     }
 
     /**
@@ -722,12 +759,61 @@ abstract class PagerViewer(
      */
     override fun handleGenericMotionEvent(event: MotionEvent): Boolean {
         if (event.source and InputDevice.SOURCE_CLASS_POINTER != 0) {
-            when (event.action) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE,
+                -> {
+                    val shiftHeld = (event.metaState and KeyEvent.META_SHIFT_ON) != 0 || DesktopInputState.isShiftHeld
+                    if (shiftHeld) {
+                        findPageHolderAtScreenCoords(event.rawX, event.rawY)?.let { (holder, localX, localY) ->
+                            holder.handleShiftHoverAtViewCoords(localX, localY, event.eventTime)
+                        }
+                    }
+                    return false
+                }
                 MotionEvent.ACTION_SCROLL -> {
-                    if (event.getAxisValue(MotionEvent.AXIS_VSCROLL) < 0.0f) {
-                        moveDown()
-                    } else {
-                        moveUp()
+                    val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                    if (vScroll == 0.0f) return false
+
+                    val ctrlHeld = (event.metaState and KeyEvent.META_CTRL_ON) != 0 || DesktopInputState.isCtrlHeld
+                    if (ctrlHeld) {
+                        val hit = findPageHolderAtScreenCoords(event.rawX, event.rawY)
+                        val holder = hit?.first ?: (currentPage as? ReaderPage)?.let(::getPageHolder)
+                        if (holder != null) {
+                            val localX: Float
+                            val localY: Float
+                            if (hit != null) {
+                                localX = hit.second
+                                localY = hit.third
+                            } else {
+                                val loc = IntArray(2)
+                                holder.getLocationOnScreen(loc)
+                                localX = event.rawX - loc[0]
+                                localY = event.rawY - loc[1]
+                            }
+                            holder.zoomByWheel(vScroll, localX, localY, event.eventTime)
+                        }
+                        return true
+                    }
+
+                    val holder = (currentPage as? ReaderPage)?.let(::getPageHolder)
+                    if (holder != null && holder.isZoomedIn()) {
+                        holder.panVerticallyByWheel(vScroll)
+                        return true
+                    }
+                    if (holder != null && ((vScroll < 0.0f && holder.canPanDown()) || (vScroll > 0.0f && holder.canPanUp()))) {
+                        holder.panVerticallyByWheel(vScroll)
+                        return true
+                    }
+
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastWheelPageTurnMs >= PAGE_TURN_WHEEL_COOLDOWN_MS) {
+                        lastWheelPageTurnMs = now
+                        if (vScroll < 0.0f) {
+                            moveToNext()
+                        } else {
+                            moveToPrevious()
+                        }
                     }
                     return true
                 }
@@ -758,4 +844,8 @@ abstract class PagerViewer(
 
     fun getShiftedPage(): ReaderPage? = adapter.pageToShift
     // SY <--
+
+    companion object {
+        private const val PAGE_TURN_WHEEL_COOLDOWN_MS = 220L
+    }
 }

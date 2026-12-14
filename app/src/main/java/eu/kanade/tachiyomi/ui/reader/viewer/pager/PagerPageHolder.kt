@@ -430,7 +430,8 @@ class PagerPageHolder(
                         bmp.recycle()
                         throw e
                     }
-                    if (bmp.width <= 4096 && bmp.height <= 4096) {
+                    val maxSwapDim = if (chimahon.upscaler.HostAcceleratorClient.isX86Environment()) 6144 else 4096
+                    if (bmp.width <= maxSwapDim && bmp.height <= maxSwapDim) {
                         swapUpscaledBitmap(bmp, imageConfig)
                         return@launch
                     } else {
@@ -465,7 +466,8 @@ class PagerPageHolder(
                     val bytes = upscaledSource.peek().readByteArray()
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    if (bounds.outWidth in 1..4096 && bounds.outHeight in 1..4096) {
+                    val maxSwapDim = if (chimahon.upscaler.HostAcceleratorClient.isX86Environment()) 6144 else 4096
+                    if (bounds.outWidth in 1..maxSwapDim && bounds.outHeight in 1..maxSwapDim) {
                         val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withIOContext null
                         if (imageConfig.cropBorders && cropRect != null) {
                             cropBitmap(decoded, cropRect)

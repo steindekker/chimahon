@@ -2,6 +2,7 @@ package eu.kanade.tachiyomi.ui.reader.viewer.webtoon
 
 import android.graphics.PointF
 import android.graphics.RectF
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -30,6 +31,7 @@ import eu.kanade.tachiyomi.ui.reader.model.ReaderChapter
 import eu.kanade.tachiyomi.ui.reader.model.ViewerChapters
 import eu.kanade.tachiyomi.ui.reader.viewer.webtoon.WebtoonPageHolder
 import eu.kanade.tachiyomi.ui.reader.setting.ReaderPreferences
+import eu.kanade.tachiyomi.ui.reader.viewer.DesktopInputState
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock
 import eu.kanade.tachiyomi.ui.reader.viewer.OcrPageRegion
 import eu.kanade.tachiyomi.ui.reader.viewer.Viewer
@@ -676,7 +678,9 @@ class WebtoonViewer(
      * if the event was handled, false otherwise.
      */
     override fun handleKeyEvent(event: KeyEvent): Boolean {
+        val isDown = event.action == KeyEvent.ACTION_DOWN
         val isUp = event.action == KeyEvent.ACTION_UP
+        val noCommandModifiers = !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed
 
         when (event.keyCode) {
             KeyEvent.KEYCODE_VOLUME_DOWN -> {
@@ -704,6 +708,25 @@ class WebtoonViewer(
             KeyEvent.KEYCODE_DPAD_DOWN,
             KeyEvent.KEYCODE_PAGE_DOWN,
             -> if (isUp) scrollDown()
+
+            KeyEvent.KEYCODE_SPACE -> {
+                if (!noCommandModifiers) return false
+                if (isDown && event.repeatCount == 0) {
+                    if (event.isShiftPressed) scrollUp() else scrollDown()
+                }
+            }
+            KeyEvent.KEYCODE_J -> {
+                if (!noCommandModifiers) return false
+                if (isDown && event.repeatCount == 0) {
+                    scrollDown()
+                }
+            }
+            KeyEvent.KEYCODE_K -> {
+                if (!noCommandModifiers) return false
+                if (isDown && event.repeatCount == 0) {
+                    scrollUp()
+                }
+            }
             else -> return false
         }
         return true
@@ -714,6 +737,47 @@ class WebtoonViewer(
      * return true if the event was handled, false otherwise.
      */
     override fun handleGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.source and InputDevice.SOURCE_CLASS_POINTER != 0) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE,
+                -> {
+                    val shiftHeld = (event.metaState and KeyEvent.META_SHIFT_ON) != 0 || DesktopInputState.isShiftHeld
+                    if (shiftHeld) {
+                        val scaleX = recycler.scaleX.coerceAtLeast(0.01f)
+                        val scaleY = recycler.scaleY.coerceAtLeast(0.01f)
+                        val loc = IntArray(2)
+                        for (i in 0 until recycler.childCount) {
+                            val child = recycler.getChildAt(i)
+                            val holder = recycler.getChildViewHolder(child) as? WebtoonPageHolder ?: continue
+                            child.getLocationOnScreen(loc)
+                            val localX = (event.rawX - loc[0]) / scaleX
+                            val localY = (event.rawY - loc[1]) / scaleY
+                            if (localX >= 0f && localX <= child.width && localY >= 0f && localY <= child.height) {
+                                holder.handleShiftHoverAtViewCoords(localX, localY, event.eventTime)
+                                break
+                            }
+                        }
+                    }
+                    return false
+                }
+                MotionEvent.ACTION_SCROLL -> {
+                    val ctrlHeld = (event.metaState and KeyEvent.META_CTRL_ON) != 0 || DesktopInputState.isCtrlHeld
+                    if (ctrlHeld) {
+                        val vScroll = event.getAxisValue(MotionEvent.AXIS_VSCROLL)
+                        if (vScroll != 0.0f) {
+                            val loc = IntArray(2)
+                            frame.getLocationOnScreen(loc)
+                            val focusX = event.rawX - loc[0]
+                            val focusY = event.rawY - loc[1]
+                            return recycler.zoomByWheel(vScroll, focusX, focusY)
+                        }
+                    }
+                    // Plain mouse wheel falls through to RecyclerView's native smooth scrolling.
+                    return false
+                }
+            }
+        }
         return false
     }
 

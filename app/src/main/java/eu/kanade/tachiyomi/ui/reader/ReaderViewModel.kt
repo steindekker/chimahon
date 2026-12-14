@@ -1994,9 +1994,11 @@ class ReaderViewModel @JvmOverloads constructor(
             }
             OcrEngineType.HAYAI -> {
                 val models = Injekt.get<ModelDownloader>()
-                if (!models.isHayaiDownloaded) models.triggerHayaiDownload()
+                chimahon.upscaler.HostAcceleratorClient.init(Injekt.get<android.app.Application>())
+                val hostReady = chimahon.upscaler.HostAcceleratorClient.isAvailableForHayaiOcr()
+                if (!hostReady && !models.isHayaiDownloaded) models.triggerHayaiDownload()
                 val bridge = Injekt.get<HayaiOcrBridge>()
-                check(models.isHayaiDownloaded && bridge.isAvailable && bridge.init()) { "Hayai OCR is not ready" }
+                check((hostReady || models.isHayaiDownloaded) && bridge.isAvailable && bridge.init()) { "Hayai OCR is not ready" }
             }
             OcrEngineType.CLOUD -> Unit
         }
@@ -2116,6 +2118,14 @@ class ReaderViewModel @JvmOverloads constructor(
         return engine != OcrEngineType.CLOUD
     }
 
+    private fun isHostAcceleratedOcrSource(ocrSource: ReaderOcrSource): Boolean {
+        val engine = ocrSource.recognitionEngine
+            ?: OcrEngineType.fromPreference(dictionaryPreferences.ocrEngine().get())
+        if (engine != OcrEngineType.HAYAI) return false
+        chimahon.upscaler.HostAcceleratorClient.init(Injekt.get<android.app.Application>())
+        return chimahon.upscaler.HostAcceleratorClient.isAvailableForHayaiOcr()
+    }
+
     private fun scanOcrPages(currentPage: ReaderPage) {
         if (!isOcrEnabled() || isRegionOnlyOcr()) return
         val chapter = currentPage.chapter
@@ -2129,8 +2139,17 @@ class ReaderViewModel @JvmOverloads constructor(
             val pages = chapter.pages ?: return@launch
             val ocrSource = state.value.ocrSource
             val onDevice = isOnDeviceOcrSource(ocrSource)
-            val lookaheadCount = if (onDevice) OCR_LOCAL_LOOKAHEAD_PAGES else OCR_CLOUD_LOOKAHEAD_PAGES
-            val workers = if (onDevice) 1 else OCR_SCAN_WORKERS
+            val hostAccelerated = if (onDevice) {
+                withContext(Dispatchers.IO) { isHostAcceleratedOcrSource(ocrSource) }
+            } else {
+                false
+            }
+            val lookaheadCount = if (onDevice && !hostAccelerated) OCR_LOCAL_LOOKAHEAD_PAGES else OCR_CLOUD_LOOKAHEAD_PAGES
+            val workers = when {
+                hostAccelerated -> OCR_HOST_SCAN_WORKERS
+                onDevice -> 1
+                else -> OCR_SCAN_WORKERS
+            }
             val scanPages = buildOcrScanPages(pages, currentPage.index, lookaheadCount)
             if (scanPages.isEmpty()) return@launch
 
@@ -3273,6 +3292,7 @@ private fun chimahon.ocr.OcrTextBlock.toViewerBlock(): eu.kanade.tachiyomi.ui.re
 }
 
 private const val OCR_SCAN_WORKERS = 2
+private const val OCR_HOST_SCAN_WORKERS = 3
 private const val OCR_LOCAL_LOOKAHEAD_PAGES = 4
 private const val OCR_CLOUD_LOOKAHEAD_PAGES = 6
 

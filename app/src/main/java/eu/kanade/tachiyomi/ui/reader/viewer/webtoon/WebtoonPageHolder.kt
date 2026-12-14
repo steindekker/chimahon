@@ -330,7 +330,8 @@ class WebtoonPageHolder(
                                 bmp.recycle()
                                 throw e
                             }
-                            if (bmp.width <= 4096 && bmp.height <= 4096) {
+                            val maxSwapDim = if (chimahon.upscaler.HostAcceleratorClient.isX86Environment()) 6144 else 4096
+                            if (bmp.width <= maxSwapDim && bmp.height <= maxSwapDim) {
                                 frame.swapUpscaledBitmap(bmp, imageConfig)
                             } else {
                                 val bytes = try {
@@ -616,6 +617,10 @@ class WebtoonPageHolder(
      */
     fun isPointOnOcrBlock(x: Float, y: Float): Boolean {
         return frame.isPointOnOcrBlock(x, y)
+    }
+
+    fun handleShiftHoverAtViewCoords(viewX: Float, viewY: Float, eventTime: Long): Boolean {
+        return frame.handleShiftHoverAtViewCoords(viewX, viewY, eventTime)
     }
 
     /** True if this page currently has an active (highlighted) OCR block. */

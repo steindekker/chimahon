@@ -95,6 +95,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
             field = value
             logcat { "OCR toggle: enabled=$value blocks=${ocrBlocks.size}" }
             if (!value) {
+                (pageView as? OcrSubsamplingImageView)?.cancelPendingHover()
                 activeOcrBlock = null
                 ocrLayoutCache = null
                 ocrPopupLookupString = null
@@ -601,6 +602,25 @@ open class ReaderPageImageView @JvmOverloads constructor(
     }
     // KMK <--
 
+    fun isZoomedIn(): Boolean {
+        return (pageView as? OcrSubsamplingImageView)?.isZoomedIn() == true
+    }
+
+    fun zoomByWheel(vScroll: Float, viewX: Float, viewY: Float, eventTime: Long = -1L): Boolean {
+        val ssiv = pageView as? OcrSubsamplingImageView ?: return false
+        return ssiv.zoomByWheel(vScroll, viewX - ssiv.left, viewY - ssiv.top, eventTime)
+    }
+
+    fun panVerticallyByWheel(vScroll: Float): Boolean {
+        val ssiv = pageView as? OcrSubsamplingImageView ?: return false
+        return ssiv.panVerticallyByWheel(vScroll)
+    }
+
+    fun handleShiftHoverAtViewCoords(viewX: Float, viewY: Float, eventTime: Long): Boolean {
+        val ssiv = pageView as? OcrSubsamplingImageView ?: return false
+        return ssiv.handleShiftHover(viewX - ssiv.left, viewY - ssiv.top, eventTime)
+    }
+
     /**
      * Pans the image.
      * @param fn a function that computes the new center of the image
@@ -873,6 +893,7 @@ open class ReaderPageImageView @JvmOverloads constructor(
         if (ocrBlocks.isNotEmpty() || activeOcrBlock != null) {
             logcat { "OCR clear: blocks=${ocrBlocks.size} active=${activeOcrBlock != null}" }
         }
+        (pageView as? OcrSubsamplingImageView)?.cancelPendingHover()
         ocrBlocks = emptyList()
         activeOcrBlock = null
         activeOcrCharOffset = 0
@@ -1058,6 +1079,67 @@ open class ReaderPageImageView @JvmOverloads constructor(
             lookupString, sentenceText, sentenceOffset,
             anchorBounds.left, anchorBounds.top, anchorBounds.width(), anchorBounds.height(),
             block.vertical, null, block
+        )
+        return true
+    }
+
+    internal fun resolveOcrCharOffset(
+        block: OcrTextBlock,
+        viewX: Float,
+        viewY: Float,
+    ): Int? {
+        val ssiv = pageView as? SubsamplingScaleImageView ?: return null
+        return getCharOffset(block, viewX, viewY, ssiv)
+    }
+
+    /**
+     * Handle Yomitan-style Shift-hover on an OCR block at a resolved [charOffset].
+     * Unlike [handleOcrTap], hovering over the already-active character is a no-op
+     * (never dismisses the popup).
+     */
+    internal fun handleOcrHover(
+        block: OcrTextBlock,
+        charOffset: Int,
+        viewX: Float,
+        viewY: Float,
+    ): Boolean {
+        if (!ocrEnabled) return false
+        val ssiv = pageView as? SubsamplingScaleImageView ?: return false
+        if (charOffset !in block.fullText.indices) return false
+        val hoveredChar = block.fullText[charOffset]
+        if (!isLookupStartChar(hoveredChar)) return false
+
+        if (activeOcrBlock == block && activeOcrCharOffset == charOffset) {
+            return true
+        }
+
+        val lookupString = block.extractLookupString(charOffset, ocrWholeWordScan(block))
+        if (lookupString.isBlank()) return false
+
+        if (activeOcrBlock != block) {
+            activeOcrBlock = block
+            ocrLayoutCache = null
+        }
+        activeOcrCharOffset = charOffset
+        activeOcrMatchedCount = 0
+        ocrPopupLookupString = lookupString
+        ssiv.invalidate()
+
+        val sentenceText = block.orderedDisplayText
+        val sentenceOffset = block.toOrderedOffset(charOffset)
+        val anchorBounds = getOcrBlockScreenBounds(block, viewX, viewY, ssiv)
+
+        onShowOcrPopup?.invoke(
+            lookupString,
+            sentenceText,
+            sentenceOffset,
+            anchorBounds.left,
+            anchorBounds.top,
+            anchorBounds.width(),
+            anchorBounds.height(),
+            block.vertical,
+            null,
+            block,
         )
         return true
     }
