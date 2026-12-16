@@ -14,7 +14,7 @@
 
 ## ⚡ On-Device Image Upscaler
 
-**HoshiKanji 2x (v5.1 Pro)** is a custom-trained **18.6M fused WaveRep-PLK** model compiled for the Fold 8 Hexagon NPU (`QNN v81`). Enabled by default, it removes JPEG artifacts and restores native-digital kanji, furigana, and halftones while staying faithful to the original scan:
+**HoshiKanji 2x** is a custom-trained **18.6M fused WaveRep-PLK** model compiled for the Fold 8 Hexagon NPU (`QNN v81`). Enabled by default, it removes JPEG artifacts and restores native-digital kanji, furigana, and halftones while staying faithful to the original scan:
 
 - **~326 ms/page** on Fold 8 Hexagon NPU
 - **Custom-trained (36k steps)** for Japanese manga kanji, tiny furigana, and clean screentones
