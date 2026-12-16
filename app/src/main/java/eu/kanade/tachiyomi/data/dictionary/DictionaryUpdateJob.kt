@@ -121,8 +121,9 @@ class DictionaryUpdateJob(context: Context, workerParams: WorkerParameters) :
             )
 
             if (!hoshiResult.success) {
-                Log.e(TAG, "Import failed for $dictName")
-                notifier.showError(dictName, "Import failed")
+                val errorMsg = hoshiResult.title.takeIf { it.isNotBlank() } ?: "Import failed"
+                Log.e(TAG, "Import failed for $dictName: $errorMsg")
+                notifier.showError(dictName, errorMsg)
                 return@withContext UpdateResult(false, null, null)
             }
 
@@ -147,6 +148,8 @@ class DictionaryUpdateJob(context: Context, workerParams: WorkerParameters) :
             // One folder, with every kind it serves recorded inside it, replaced by renaming the
             // folder that is there so a failed update leaves the old dictionary usable.
             val report = DictionaryCommitter.commit(importedSubdir, dictionariesDir, dictName, types)
+            eu.kanade.tachiyomi.ui.dictionary.invalidateDictionaryTitle(dictName)
+            Injekt.get<chimahon.DictionaryRepository>().invalidateSession()
             val newRevision = readDictionaryIndex(report.writtenDir)?.revision
 
             val resolvedName = if (hoshiResult.title.isNotBlank()) hoshiResult.title else dictName

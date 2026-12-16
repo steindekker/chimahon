@@ -71,6 +71,10 @@
         <provider android:authorities="nl.steindekker.hoshi.shared" />
         <package android:name="nl.steindekker.hoshi.debug" />
         <provider android:authorities="nl.steindekker.hoshi.debug.shared" />
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT" />
+            <data android:mimeType="text/plain" />
+        </intent>
     </queries>
 
     <application

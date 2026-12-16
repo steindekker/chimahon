@@ -4,7 +4,6 @@ import android.graphics.Bitmap
 import android.graphics.RectF
 import android.os.Build
 import android.util.Log
-import android.webkit.WebView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -79,8 +78,8 @@ import chimahon.anki.AnkiMediaWarning
 import chimahon.anki.AnkiResult
 import chimahon.util.ImageEncoder
 import eu.kanade.tachiyomi.ui.dictionary.buildKanjiEntryJson
-import eu.kanade.tachiyomi.ui.dictionary.DictionaryEntryWebView
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryEntryCompose
+import eu.kanade.tachiyomi.ui.dictionary.compose.NativeCardUiState
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryCardPreparation
 import eu.kanade.tachiyomi.ui.dictionary.compose.prepareDictionaryCards
 import eu.kanade.tachiyomi.ui.dictionary.compose.DictionaryPlanPreparation
@@ -98,13 +97,13 @@ import eu.kanade.tachiyomi.ui.dictionary.getDictionaryPaths
 import eu.kanade.tachiyomi.ui.dictionary.getDictionarySourceTitle
 import eu.kanade.tachiyomi.ui.dictionary.getDictionaryTitle
 import eu.kanade.tachiyomi.ui.dictionary.orderLookupResultsForDisplay
-import eu.kanade.tachiyomi.ui.dictionary.stopDictionaryAudio
 import eu.kanade.tachiyomi.util.system.toast
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onGloballyPositioned
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -181,7 +180,6 @@ private data class OcrLookupPopupParams(
     val fullText: String,
     val charOffset: Int,
     val onDismiss: () -> Unit,
-    val webView: WebView?,
     val repository: DictionaryRepository,
     val anchorX: Float,
     val anchorY: Float,
@@ -219,7 +217,6 @@ fun OcrLookupPopup(
     fullText: String,
     charOffset: Int,
     onDismiss: () -> Unit,
-    webView: WebView?,
     repository: DictionaryRepository,
     anchorX: Float,
     anchorY: Float,
@@ -244,7 +241,7 @@ fun OcrLookupPopup(
     onContentReadyChange: ((Boolean) -> Unit)? = null,
     dismissOnOutsideTap: Boolean = false,
     isRecursiveChild: Boolean = false,
-    /** Registers the native entry navigator so hosts can route volume keys like the WebView key listener. */
+    /** Registers the entry navigator so hosts can route volume keys to the popup. */
     onNativeNavigateReady: (((Int) -> Unit)?) -> Unit = {},
     modifier: Modifier = Modifier,
     titleId: String? = null,
@@ -260,7 +257,6 @@ fun OcrLookupPopup(
             fullText = fullText,
             charOffset = charOffset,
             onDismiss = onDismiss,
-            webView = webView,
             repository = repository,
             anchorX = anchorX,
             anchorY = anchorY,
@@ -302,7 +298,6 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         fullText,
         charOffset,
         onDismiss,
-        webView,
         repository,
         anchorX,
         anchorY,
@@ -337,13 +332,8 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
     remember(context) { eu.kanade.tachiyomi.ui.dictionary.LookupProfilingAndroid.install(context) }
     val scope = rememberCoroutineScope()
     val dictionaryPrefs = remember { Injekt.get<DictionaryPreferences>() }
-    val rendererMode by dictionaryPrefs.renderer().collectAsState()
-    val rendererLabel = when (rendererMode) {
-        DictionaryPreferences.RENDERER_COMPOSE -> "native"
-        DictionaryPreferences.RENDERER_WEBVIEW -> "webview"
-        else -> "plain-text"
-    }
-    LaunchedEffect(rendererMode) {
+    val rendererLabel = "native"
+    LaunchedEffect(Unit) {
         if (eu.kanade.tachiyomi.BuildConfig.DEBUG) {
             Log.i("DictProfile", org.json.JSONObject().put("phase", "popup.renderer.selected")
                 .put("renderer", rendererLabel)
@@ -352,7 +342,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         }
     }
     // A missing deferred means "nothing is in flight": the popup starts hidden and reveals on the
-    // plan-ready edge (composePlanReady / webContentReady). Reading null as "still loading" made
+    // plan-ready edge (composePlanReady). Reading null as "still loading" made
     // every reader open start in the loading state and reveal a spinner instead of the content.
     var isLoading by remember {
         mutableStateOf(initialLookupDeferred != null && !initialLookupDeferred.isCompleted)
@@ -373,12 +363,20 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
     val currentFrame = lookupStackState.currentFrame
     // Owned by the history, not the temporarily unmounted renderer subtree.
     val historyScrollStates = remember { mutableMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
-    androidx.compose.runtime.SideEffect { historyScrollStates.keys.retainAll(lookupStackState.stack.map { it.id }.toSet()) }
-    val historyScrollState = if (rendererMode != DictionaryPreferences.RENDERER_COMPOSE) null else currentFrame?.id?.let { id ->
+    val historyCardStates = remember { mutableMapOf<String, MutableMap<Int, NativeCardUiState>>() }
+    androidx.compose.runtime.SideEffect {
+        val activeIds = lookupStackState.stack.map { it.id }.toSet()
+        historyScrollStates.keys.retainAll(activeIds)
+        historyCardStates.keys.retainAll(activeIds)
+    }
+    val historyScrollState = currentFrame?.id?.let { id ->
         historyScrollStates.getOrPut(id) {
             androidx.compose.foundation.lazy.LazyListState(cacheWindow =
                 androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow(ahead = 0.dp, behind = 0.dp))
         }
+    }
+    val historyCardStatesForFrame = currentFrame?.id?.let { id ->
+        historyCardStates.getOrPut(id) { mutableMapOf() }
     }
     val results = currentFrame?.results ?: emptyList()
     val styles = currentFrame?.styles ?: emptyList()
@@ -414,17 +412,12 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         }
     }
     var readyNativeFrameId by remember(visible) { mutableStateOf<String?>(null) }
-    // Tracks the lookupGeneration value at the time content was last painted.
-    // Used to distinguish a fresh lookup (hide stale content) from a same-lookup
-    // invalidation like an Anki-status patch (keep content visible).
-    var lastRenderedLookupGeneration by remember { mutableIntStateOf(-1) }
     var lookupGeneration by remember { mutableIntStateOf(0) }
     val lookupInput = remember(lookupString, visible, initialLookupDeferred) { Any() }
     val lookupInputRef = rememberUpdatedState(lookupInput)
     data class LookupPublication(val generation: Int, val input: Any)
     var lookupPublication by remember { mutableStateOf<LookupPublication?>(null) }
     val frameCurrent = lookupPublication?.let { it.generation == lookupGeneration && it.input === lookupInput } == true
-    val nativeFrameCurrent = rendererMode != DictionaryPreferences.RENDERER_COMPOSE || frameCurrent
     // The lookup this popup started itself, so a newer keystroke can abandon it instead of letting a
     // stale query run to completion. Caller-supplied deferreds are never cancelled - the caller may
     // still want that result.
@@ -439,25 +432,8 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         nativeRecursiveSelection.clear()
         if (!isRecursiveChild) {
             childPopupRequest = null
-            webView?.evaluateJavascript(
-                "window.DictionaryRenderer && window.DictionaryRenderer.clearRecursiveSelection();",
-                null,
-            )
         }
         onDismiss()
-    }
-
-    androidx.compose.runtime.DisposableEffect(webView, childPopupRequest) {
-        if (childPopupRequest != null) {
-            webView?.setOnScrollChangeListener { _, _, _, _, _ ->
-                childPopupRequest = null
-                webView?.evaluateJavascript(
-                    "window.DictionaryRenderer && window.DictionaryRenderer.clearRecursiveSelection();",
-                    null,
-                )
-            }
-        }
-        onDispose { webView?.setOnScrollChangeListener(null) }
     }
 
 
@@ -555,17 +531,19 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
     ) {
         chimahon.diagnostics.LookupProfiler.mark(chimahon.diagnostics.LookupProfiler.latestRequestId, "popup.lookup.begin")
         val requestInput = lookupInput
+        if (!isRecursive) {
+            childPopupRequest = null
+            nativeRecursiveSelection.clear()
+        }
         if (entryJsons != null) {
-            if (rendererMode == DictionaryPreferences.RENDERER_COMPOSE) {
-                lookupGeneration++
-                resultPreparation?.cancel()
-                resultPreparation = null
-                cardPreparation?.cancel()
-                cardPreparation = null
-                renderPreparation?.cancel()
-                renderPreparation = null
-                contentReady = false
-            }
+            lookupGeneration++
+            resultPreparation?.cancel()
+            resultPreparation = null
+            cardPreparation?.cancel()
+            cardPreparation = null
+            renderPreparation?.cancel()
+            renderPreparation = null
+            contentReady = false
             val frame = LookupFrame(
                 id = UUID.randomUUID().toString(),
                 query = query,
@@ -576,7 +554,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 mediaDataUris = emptyMap(),
                 existingExpressions = emptySet(),
                 entryJsons = entryJsons,
-                planSlot = if (rendererMode == DictionaryPreferences.RENDERER_COMPOSE) DictionaryPlanSlot(scope) else null,
+                planSlot = DictionaryPlanSlot(scope),
             )
             val retained = lookupStackState.stack.take(lookupStackState.activeIndex + 1)
             lookupStackState.stack.drop(retained.size).forEach { it.planSlot?.cancel() }
@@ -597,7 +575,6 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         if (isRecursive && cleanQuery.isBlank()) return
 
         val finalQuery = if (isRecursive) cleanQuery else query
-        val nativeLookup = rendererMode == DictionaryPreferences.RENDERER_COMPOSE
         val previousContentReady = contentReady
         nativeRecursiveSelection.clear()
         val generation = ++lookupGeneration
@@ -628,7 +605,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             chimahon.diagnostics.LookupProfiler.mark(result.profilingId, "popup.main.resume")
             chimahon.diagnostics.LookupProfiler.mark(result.profilingId, "popup.renderer",
                 "renderer=$rendererLabel generation=$generation recursive=$isRecursive")
-            if (generation != lookupGeneration || nativeLookup && (!visibleRef.value || requestInput !== lookupInputRef.value)) {
+            if (generation != lookupGeneration || !visibleRef.value || requestInput !== lookupInputRef.value) {
                 preparedCards?.cancel()
                 preparedSlot?.cancel()
                 return
@@ -639,7 +616,6 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 preparedSlot?.cancel()
                 // A miss leaves the parent frame active, including its freshness gate.
                 lookupPublication = LookupPublication(generation, requestInput)
-                lastRenderedLookupGeneration = generation
                 contentReady = previousContentReady
                 return
             }
@@ -656,13 +632,11 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 existingExpressions = emptySet(),
                 entryJsons = effectiveKanjiJsons,
                 profilingId = result.profilingId,
-                planSlot = if (nativeLookup) {
-                    preparedSlot ?: if (effectiveKanjiJsons != null) DictionaryPlanSlot(scope) else null
-                } else null,
+                planSlot = preparedSlot ?: if (effectiveKanjiJsons != null) DictionaryPlanSlot(scope) else null,
             )
 
             // Truncate any forward history past the current index, then push
-            val retained = if (nativeLookup && !isRecursive) emptyList()
+            val retained = if (!isRecursive) emptyList()
                 else lookupStackState.stack.take(lookupStackState.activeIndex + 1)
             lookupStackState.stack.drop(retained.size).forEach { it.planSlot?.cancel() }
             val truncated = retained + frame
@@ -754,87 +728,64 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             repository.lookupWithSearchResolution(finalQuery, termPaths, activeProfile, profilingId)
         }.also { if (deferredResult == null) ownedLookup = it }
 
-        if (!deferred.isCompleted || nativeLookup) {
-            // Await and start renderer work without a trip through Main. Publishing still
-            // belongs to Main, but popup composition/animation cannot delay preparation.
-            val planBuilder = if (nativeLookup) nativePlanBuilder.get() else null
-            val preparing = scope.async(Dispatchers.Default) {
-                var preparation: DictionaryCardPreparation? = null
-                try {
-                    chimahon.diagnostics.LookupProfiler.mark(profilingId, "results.prepare.enter")
-                    val result = deferred.await()
-                    chimahon.diagnostics.LookupProfiler.mark(result.profilingId, "results.await")
-                    val ordered = chimahon.diagnostics.LookupProfiler.section(result.profilingId, "results.order") {
-                        orderLookupResultsForDisplay(result.results, activeProfile, context)
-                    }
-                    val canPrepare = nativeLookup && generation == lookupGeneration && visibleRef.value && requestInput === lookupInputRef.value
-                    preparation = if (canPrepare && result.session != 0L) {
-                        scope.prepareDictionaryCards(
-                            results = ordered,
-                            session = result.session,
-                            groupTerms = groupTerms,
-                            dictionaryOrder = activeProfile.dictionaryOrder,
-                            profilingId = result.profilingId,
-                            resolveTitle = { getDictionaryTitle(context, it) },
-                            resolveSourceTitle = { getDictionarySourceTitle(context, it) },
-                        )
-                    } else null
-                    val fallbackKanjiJsons = if (ordered.isEmpty() && entryJsons == null) {
-                        resolveFallbackKanjiJsons(finalQuery)
-                    } else null
-                    val slot = if (canPrepare && ordered.isNotEmpty() && planBuilder != null) {
-                        /* Started through a slot so its first card can be published to the popup
-                           before the whole plan is ready. */
-                        DictionaryPlanSlot(scope).also { created ->
-                            created.start(planBuilder, ordered, result.styles,
-                                result.profilingId, preparation, entryJsons)
-                        }
-                    } else null
-                    Result.success(Pair(result to fallbackKanjiJsons, Triple(ordered, preparation, slot)))
-                } catch (error: Exception) {
-                    preparation?.cancel()
-                    if (error is CancellationException) throw error
-                    Result.failure(error)
-                }
-            }
-            resultPreparation = preparing
-            // Must await in a coroutine
-            scope.launch {
-                errorMessage = null
-                try {
-                    val (resultAndKanji, prepared) = preparing.await().getOrThrow()
-                    val (result, fallbackKanjiJsons) = resultAndKanji
-                    val (orderedResults, preparedCards, preparedPlanSlot) = prepared
-                    if (generation == lookupGeneration) ownedLookup = null
-                    handleResult(result, orderedResults, lookupStart, preparedCards, preparedPlanSlot, fallbackKanjiJsons)
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    if (generation != lookupGeneration) return@launch
-                    errorMessage = e.message ?: "Lookup failed"
-                    isLoading = false
-                } finally {
-                    if (resultPreparation === preparing) resultPreparation = null
-                }
-            }
-        } else {
-            // Deferred already finished, so there is nothing to wait for and no blocking risk. Kept
-            // synchronous deliberately: this is the WebView main path, and routing it through a
-            // launch would add a dispatch before handleResult updates state - a frame of extra
-            // latency on the hot initial-load path for no benefit.
-            errorMessage = null
+        // Await and start renderer work without a trip through Main. Publishing still
+        // belongs to Main, but popup composition/animation cannot delay preparation.
+        val planBuilder = nativePlanBuilder.get()
+        val preparing = scope.async(Dispatchers.Default) {
+            var preparation: DictionaryCardPreparation? = null
             try {
-                @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-                val result = deferred.getCompleted()
-                val orderedResults = chimahon.diagnostics.LookupProfiler.section(result.profilingId, "results.order") { orderLookupResultsForDisplay(result.results, activeProfile, context) }
-                val fallbackKanjiJsons = if (orderedResults.isEmpty() && entryJsons == null) {
+                chimahon.diagnostics.LookupProfiler.mark(profilingId, "results.prepare.enter")
+                val result = deferred.await()
+                chimahon.diagnostics.LookupProfiler.mark(result.profilingId, "results.await")
+                val ordered = chimahon.diagnostics.LookupProfiler.section(result.profilingId, "results.order") {
+                    orderLookupResultsForDisplay(result.results, activeProfile, context)
+                }
+                val canPrepare = generation == lookupGeneration && visibleRef.value && requestInput === lookupInputRef.value
+                preparation = if (canPrepare && result.session != 0L) {
+                    scope.prepareDictionaryCards(
+                        results = ordered,
+                        session = result.session,
+                        groupTerms = groupTerms,
+                        dictionaryOrder = activeProfile.dictionaryOrder,
+                        profilingId = result.profilingId,
+                        resolveTitle = { getDictionaryTitle(context, it) },
+                        resolveSourceTitle = { getDictionarySourceTitle(context, it) },
+                    )
+                } else null
+                val slot = if (canPrepare && ordered.isNotEmpty() && planBuilder != null) {
+                    /* Started through a slot so its first card can be published to the popup
+                       before the whole plan is ready. */
+                    DictionaryPlanSlot(scope).also { created ->
+                        created.start(planBuilder, ordered, result.styles,
+                            result.profilingId, preparation, entryJsons)
+                    }
+                } else null
+                val fallbackKanjiJsons = if (ordered.isEmpty() && entryJsons == null) {
                     resolveFallbackKanjiJsons(finalQuery)
                 } else null
+                Result.success(Pair(result to fallbackKanjiJsons, Triple(ordered, preparation, slot)))
+            } catch (error: Exception) {
+                preparation?.cancel()
+                if (error is CancellationException) throw error
+                Result.failure(error)
+            }
+        }
+        resultPreparation = preparing
+        scope.launch {
+            errorMessage = null
+            try {
+                val (resultAndKanji, prepared) = preparing.await().getOrThrow()
+                val (result, fallbackKanjiJsons) = resultAndKanji
+                val (orderedResults, preparedCards, preparedPlanSlot) = prepared
                 if (generation == lookupGeneration) ownedLookup = null
-                handleResult(result, orderedResults, lookupStart, fallbackKanjiJsons = fallbackKanjiJsons)
+                handleResult(result, orderedResults, lookupStart, preparedCards, preparedPlanSlot, fallbackKanjiJsons)
             } catch (e: Exception) {
-                if (generation != lookupGeneration) return
+                if (e is CancellationException) throw e
+                if (generation != lookupGeneration) return@launch
                 errorMessage = e.message ?: "Lookup failed"
                 isLoading = false
+            } finally {
+                if (resultPreparation === preparing) resultPreparation = null
             }
         }
     }
@@ -921,7 +872,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         val miningSentence = sentenceOverride ?: baseSentence
         val miningOffset = if (sentenceOverride != null) -1 else baseOffset
 
-        // Local helper to update the state, which triggers the optimized JS call via DictionaryEntryWebView
+        // Local helper to update the active lookup frame's Anki status immediately.
         fun updateStatus(expression: String, noteId: Long? = null) {
             val frame = currentFrame ?: return
             val stack = lookupStackState.stack.toMutableList()
@@ -952,6 +903,9 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                     withContext(kotlinx.coroutines.Dispatchers.Main) {
                         updateStatus(expression, noteIds.first())
                         chimahon.anki.AnkiBridgeFactory.create(context).guiBrowseNotes(noteIds)
+                        // Screen lookup hosts this popup in a service-owned overlay that
+                        // would otherwise stay on top of the Anki browser.
+                        (context as? eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService)?.dismissOverlay()
                     }
                 } finally {
                     withContext(kotlinx.coroutines.Dispatchers.Main + kotlinx.coroutines.NonCancellable) {
@@ -1022,6 +976,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                                 is AnkiResult.OpenCard -> {
                                     updateStatus(result.term.expression, ankiResult.noteId)
                                     chimahon.anki.AnkiBridgeFactory.create(context).guiBrowseNotes(ankiResult.noteIds)
+                                    (context as? eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService)?.dismissOverlay()
                                 }
                                 else -> {}
                             }
@@ -1131,6 +1086,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                             is AnkiResult.OpenCard -> {
                                 updateStatus(result.term.expression, ankiResult.noteId)
                                 chimahon.anki.AnkiBridgeFactory.create(context).guiBrowseNotes(ankiResult.noteIds)
+                                (context as? eu.kanade.tachiyomi.ui.dictionary.ScreenLookupService)?.dismissOverlay()
                             }
                             is AnkiResult.PermissionDenied -> context.toast(MR.strings.pref_anki_permission_denied)
                             is AnkiResult.Error -> context.toast(
@@ -1225,7 +1181,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             false
         } else {
             var targetIndex = 0
-            if (rendererMode == DictionaryPreferences.RENDERER_COMPOSE && historyScrollState != null) {
+            if (historyScrollState != null) {
                 val info = historyScrollState.layoutInfo
                 if (info.visibleItemsInfo.isNotEmpty()) {
                     var currentItemIdx = info.visibleItemsInfo.first().index
@@ -1267,10 +1223,6 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 if (childDesktopController.dismissTopmost?.invoke() != true) {
                     childPopupRequest = null
                     nativeRecursiveSelection.clear()
-                    webView?.evaluateJavascript(
-                        "window.DictionaryRenderer && window.DictionaryRenderer.clearRecursiveSelection();",
-                        null,
-                    )
                 }
                 true
             }
@@ -1298,234 +1250,40 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
     }
 
     // === Popup Positioning: priority-based 4-direction ===
-    data class PopupLayoutResult(val x: Float, val y: Float, val widthPx: Float, val heightPx: Float)
-
     val layoutResult = remember(
         anchorX, anchorY, anchorWidth, anchorHeight,
         screenWidthPx, screenHeightPx, popupWidthPx, popupHeightPx, isVertical, popupModePref,
-        gapPx, avoidCoveringText, isRecursiveChild,
+        paddingPx, gapPx, minShrinkWidthPx, minShrinkHeightPx, avoidCoveringText, isRecursiveChild,
     ) {
-        val w: Float
-        val h: Float
-        val bestX: Float
-        val bestY: Float
-        val hasAnchor = anchorWidth > 0f && anchorHeight > 0f
-
-        when (if (isRecursiveChild) "floating" else popupModePref) {
-            "full_width" -> {
-                w = screenWidthPx
-                bestX = 0f
-                val preferredH = minOf(popupHeightPx, screenHeightPx)
-                if (avoidCoveringText && hasAnchor) {
-                    val spaceAbove = (anchorY - gapPx).coerceAtLeast(0f)
-                    val spaceBelow = (screenHeightPx - (anchorY + anchorHeight) - gapPx).coerceAtLeast(0f)
-                    when {
-                        spaceBelow >= preferredH -> {
-                            h = preferredH
-                            bestY = screenHeightPx - h
-                        }
-                        spaceAbove >= preferredH -> {
-                            h = preferredH
-                            bestY = 0f
-                        }
-                        maxOf(spaceBelow, spaceAbove) >= minShrinkHeightPx -> {
-                            if (spaceBelow >= spaceAbove) {
-                                h = minOf(preferredH, spaceBelow)
-                                bestY = screenHeightPx - h
-                            } else {
-                                h = minOf(preferredH, spaceAbove)
-                                bestY = 0f
-                            }
-                        }
-                        else -> {
-                            h = preferredH
-                            bestY = if (spaceBelow >= spaceAbove) screenHeightPx - h else 0f
-                        }
-                    }
-                } else {
-                    h = preferredH
-                    val expH = anchorHeight
-                    val bottomY = screenHeightPx - h
-                    val overlapsWord = hasAnchor && bottomY < anchorY + expH
-                    bestY = if (overlapsWord) 0f else bottomY
-                }
-            }
-            "full_height" -> {
-                h = (screenHeightPx - paddingPx * 2).coerceAtLeast(0f)
-                bestY = paddingPx
-                val baseW = minOf(popupWidthPx, screenWidthPx * 0.5f, screenWidthPx - paddingPx * 2).coerceAtLeast(0f)
-                val acx = anchorX + anchorWidth / 2f
-                if (avoidCoveringText && hasAnchor) {
-                    val spaceLeft = (anchorX - paddingPx - gapPx).coerceAtLeast(0f)
-                    val spaceRight = (screenWidthPx - (anchorX + anchorWidth) - paddingPx - gapPx).coerceAtLeast(0f)
-                    val preferRight = acx < screenWidthPx / 2f
-                    val placeRight = if (preferRight) {
-                        spaceRight >= baseW || spaceRight >= spaceLeft
-                    } else {
-                        spaceLeft < baseW && spaceRight > spaceLeft
-                    }
-                    val chosenSpace = if (placeRight) spaceRight else spaceLeft
-                    w = if (chosenSpace >= baseW) {
-                        baseW
-                    } else if (chosenSpace >= minShrinkWidthPx) {
-                        minOf(baseW, chosenSpace)
-                    } else {
-                        baseW
-                    }
-                    bestX = if (placeRight) {
-                        (screenWidthPx - w - paddingPx).coerceAtLeast(paddingPx)
-                    } else {
-                        paddingPx
-                    }
-                } else {
-                    w = baseW
-                    bestX = if (acx < screenWidthPx / 2f) {
-                        (screenWidthPx - w - paddingPx).coerceAtLeast(paddingPx)
-                    } else {
-                        paddingPx
-                    }
-                }
-            }
-            else -> {
-                val prefW = minOf(popupWidthPx, screenWidthPx)
-                val prefH = minOf(popupHeightPx, screenHeightPx)
-
-                val ax = anchorX
-                val ay = anchorY
-                val aw = anchorWidth
-                val ah = anchorHeight
-                val acx = ax + aw / 2f
-                val acy = ay + ah / 2f
-
-                val expW = maxOf(aw, 1f)
-                val expH = maxOf(ah, 1f)
-
-                // 4 candidate positions (top-left corner of popup)
-                data class Pos(val x: Float, val y: Float)
-
-                val right = Pos(ax + expW + gapPx, acy - prefH / 2f) // Right of full term
-                val left = Pos(ax - prefW - gapPx, acy - prefH / 2f) // Left of anchor
-                val below = Pos(acx - prefW / 2f, ay + expH + gapPx) // Below full term
-                val above = Pos(acx - prefW / 2f, ay - prefH - gapPx) // Above anchor
-
-                val all = listOf(right, left, below, above)
-
-                // Priority order: 0=Right, 1=Left, 2=Below, 3=Above
-                val order = if (isRecursiveChild) {
-                    if (acy < screenHeightPx / 2f) listOf(2, 3, 0, 1) else listOf(3, 2, 0, 1)
-                } else if (isVertical) {
-                    if (acx < screenWidthPx / 2f) listOf(0, 1, 2, 3) else listOf(1, 0, 2, 3)
-                } else {
-                    if (acy < screenHeightPx / 2f) listOf(2, 3, 0, 1) else listOf(3, 2, 0, 1)
-                }
-
-                var bx = paddingPx
-                var by = paddingPx
-                var found = false
-
-                for (idx in order) {
-                    val p = all[idx]
-                    val maxCx = (screenWidthPx - prefW - paddingPx).coerceAtLeast(paddingPx)
-                    val maxCy = (screenHeightPx - prefH - paddingPx).coerceAtLeast(paddingPx)
-                    val cx = p.x.coerceIn(paddingPx, maxCx)
-                    val cy = p.y.coerceIn(paddingPx, maxCy)
-
-                    val overlaps = cx < ax + expW && cx + prefW > ax &&
-                        cy < ay + expH && cy + prefH > ay
-
-                    if (!overlaps) {
-                        bx = cx
-                        by = cy
-                        found = true
-                        break
-                    }
-                }
-
-                if (found) {
-                    w = prefW
-                    h = prefH
-                    bestX = bx
-                    bestY = by
-                } else if (avoidCoveringText && hasAnchor) {
-                    val spaceRight = (screenWidthPx - (ax + expW) - gapPx - paddingPx).coerceAtLeast(0f)
-                    val spaceLeft = (ax - gapPx - paddingPx).coerceAtLeast(0f)
-                    val spaceBelow = (screenHeightPx - (ay + expH) - gapPx - paddingPx).coerceAtLeast(0f)
-                    val spaceAbove = (ay - gapPx - paddingPx).coerceAtLeast(0f)
-
-                    fun tryVerticalShrink(): PopupLayoutResult? {
-                        val useBelow = spaceBelow >= spaceAbove
-                        val avail = if (useBelow) spaceBelow else spaceAbove
-                        if (avail < minShrinkHeightPx) return null
-                        val fitW = prefW
-                        val fitH = minOf(prefH, avail)
-                        val maxX = (screenWidthPx - fitW - paddingPx).coerceAtLeast(paddingPx)
-                        val maxY = (screenHeightPx - fitH - paddingPx).coerceAtLeast(paddingPx)
-                        val fitX = (acx - fitW / 2f).coerceIn(paddingPx, maxX)
-                        val fitY = if (useBelow) {
-                            (ay + expH + gapPx).coerceIn(paddingPx, maxY)
-                        } else {
-                            (ay - gapPx - fitH).coerceIn(paddingPx, maxY)
-                        }
-                        return PopupLayoutResult(fitX, fitY, fitW, fitH)
-                    }
-
-                    fun tryHorizontalShrink(): PopupLayoutResult? {
-                        val useRight = spaceRight >= spaceLeft
-                        val avail = if (useRight) spaceRight else spaceLeft
-                        if (avail < minShrinkWidthPx) return null
-                        val fitW = minOf(prefW, avail)
-                        val fitH = prefH
-                        val maxX = (screenWidthPx - fitW - paddingPx).coerceAtLeast(paddingPx)
-                        val maxY = (screenHeightPx - fitH - paddingPx).coerceAtLeast(paddingPx)
-                        val fitX = if (useRight) {
-                            (ax + expW + gapPx).coerceIn(paddingPx, maxX)
-                        } else {
-                            (ax - gapPx - fitW).coerceIn(paddingPx, maxX)
-                        }
-                        val fitY = (acy - fitH / 2f).coerceIn(paddingPx, maxY)
-                        return PopupLayoutResult(fitX, fitY, fitW, fitH)
-                    }
-
-                    val shrunk = if (isVertical && !isRecursiveChild) {
-                        tryHorizontalShrink() ?: tryVerticalShrink()
-                    } else {
-                        tryVerticalShrink() ?: tryHorizontalShrink()
-                    }
-
-                    if (shrunk != null) {
-                        w = shrunk.widthPx
-                        h = shrunk.heightPx
-                        bestX = shrunk.x
-                        bestY = shrunk.y
-                    } else {
-                        w = prefW
-                        h = prefH
-                        val pref = all[order[0]]
-                        bestX = pref.x.coerceIn(paddingPx, (screenWidthPx - w - paddingPx).coerceAtLeast(paddingPx))
-                        bestY = pref.y.coerceIn(paddingPx, (screenHeightPx - h - paddingPx).coerceAtLeast(paddingPx))
-                    }
-                } else {
-                    w = prefW
-                    h = prefH
-                    val pref = all[order[0]]
-                    bestX = pref.x.coerceIn(paddingPx, (screenWidthPx - w - paddingPx).coerceAtLeast(paddingPx))
-                    bestY = pref.y.coerceIn(paddingPx, (screenHeightPx - h - paddingPx).coerceAtLeast(paddingPx))
-                }
-            }
-        }
-
-        PopupLayoutResult(bestX, bestY, w, h)
+        computePopupLayout(
+            anchorX = anchorX,
+            anchorY = anchorY,
+            anchorWidth = anchorWidth,
+            anchorHeight = anchorHeight,
+            screenWidthPx = screenWidthPx,
+            screenHeightPx = screenHeightPx,
+            popupWidthPx = popupWidthPx,
+            popupHeightPx = popupHeightPx,
+            isVertical = isVertical,
+            popupMode = popupModePref,
+            paddingPx = paddingPx,
+            gapPx = gapPx,
+            minShrinkWidthPx = minShrinkWidthPx,
+            minShrinkHeightPx = minShrinkHeightPx,
+            avoidCoveringText = avoidCoveringText,
+            isRecursiveChild = isRecursiveChild,
+        )
     }
 
     val actualWidthDp = with(density) { layoutResult.widthPx.toDp() }
     val actualHeightDp = with(density) { layoutResult.heightPx.toDp() }
-    val configuredPlanBuilder = if (rendererMode == DictionaryPreferences.RENDERER_COMPOSE) rememberDictionaryPlanBuilder(
+    val configuredPlanBuilder = rememberDictionaryPlanBuilder(
         with(density) { actualWidthDp.roundToPx() }, popupFontSizePref, eInkMode, customCss, activeProfile, groupTerms,
         eu.kanade.tachiyomi.ui.dictionary.compose.NativeCardOptions(showFreqHarmonic, showFreqAverage,
             showPitchDiagram, showPitchNumber, showPitchText, groupPitches),
         compactGlossary = compactGlossary,
         compactTags = compactTags,
-    ) else null
+    )
     nativePlanBuilder.set(configuredPlanBuilder)
 
 
@@ -1539,17 +1297,8 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             cardPreparation = null
             renderPreparation?.cancel()
             renderPreparation = null
-            webView?.let { stopDictionaryAudio(it) }
-            if (rendererMode != DictionaryPreferences.RENDERER_COMPOSE) {
-                lookupStackState = LookupStackState()
-                contentReady = false
-            }
             if (!isRecursiveChild) {
                 childPopupRequest = null
-                webView?.evaluateJavascript(
-                    "window.DictionaryRenderer && window.DictionaryRenderer.clearRecursiveSelection();",
-                    null,
-                )
             }
         }
     }
@@ -1564,11 +1313,8 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             lookupStackState = LookupStackState()
             isLoading = false
             contentReady = false
-            lastRenderedLookupGeneration = -1
             return@LaunchedEffect
         }
-        // Native unmounts stale content during lookup, retaining history only as data.
-        if (rendererMode != DictionaryPreferences.RENDERER_COMPOSE) lookupStackState = LookupStackState()
         isLoading = false
         pushLookup(lookupString, deferredResult = initialLookupDeferred, entryJsons = initialEntryJsons)
     }
@@ -1598,7 +1344,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 buildKanjiEntryJson(kanjiResult.character, e).toString()
             } ?: emptyList()
             if (recursiveNavMode == "popup") {
-                val nativeAnchor = if (rendererMode == DictionaryPreferences.RENDERER_COMPOSE) nativeRecursiveSelection.resolve(1) else null
+                val nativeAnchor = nativeRecursiveSelection.resolve(1)
                 val resolvedResult = CompletableDeferred(
                     chimahon.DictionaryRepository.LookupResult2(
                         results = emptyList(),
@@ -1607,17 +1353,18 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                         error = null,
                     )
                 )
+                val cssScale = density.density
                 childPopupRequest = RecursivePopupRequest(
                     query = word,
                     sentence = targetSentence,
                     sentenceOffset = targetOffset,
                     deferredResult = resolvedResult,
                     entryJsons = jsonStrings,
-                    tapX = nativeAnchor?.left,
-                    tapY = nativeAnchor?.top,
+                    tapX = nativeAnchor?.left ?: x?.let { it * cssScale },
+                    tapY = nativeAnchor?.top ?: y?.let { it * cssScale },
                     anchorWidth = nativeAnchor?.width() ?: 0f,
                     anchorHeight = nativeAnchor?.height() ?: 0f,
-                    screenAnchor = nativeAnchor != null,
+                    screenAnchor = nativeAnchor != null || x != null || y != null,
                 )
             } else {
                 pushLookup(
@@ -1658,39 +1405,21 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                         ),
                     )
                     val matchedLength = matched.codePointCount(0, matched.length)
-                    val nativeAnchor = if (rendererMode == DictionaryPreferences.RENDERER_COMPOSE) nativeRecursiveSelection.resolve(matchedLength) else null
-                    val openChild: (String?) -> Unit = { encodedRect ->
-                        val rect = runCatching {
-                            val decoded = org.json.JSONTokener(encodedRect).nextValue() as? String
-                            decoded?.let { org.json.JSONObject(it) }
-                        }.getOrNull()
-                        val cssScale = density.density
-                        childPopupRequest = RecursivePopupRequest(
-                            query = matched,
-                            sentence = targetSentence,
-                            sentenceOffset = targetOffset,
-                            tapX = nativeAnchor?.left ?: ((rect?.optDouble("x")?.toFloat() ?: x ?: 0f) * cssScale),
-                            tapY = nativeAnchor?.top ?: ((rect?.optDouble("y")?.toFloat() ?: y ?: 0f) * cssScale),
-                            anchorWidth = nativeAnchor?.width() ?: ((rect?.optDouble("width")?.toFloat() ?: 0f) * cssScale),
-                            anchorHeight = nativeAnchor?.height() ?: ((rect?.optDouble("height")?.toFloat() ?: 0f) * cssScale),
-                            screenAnchor = nativeAnchor != null,
-                            deferredResult = resolvedResult,
-                        )
-                    }
-                    if (rendererMode == DictionaryPreferences.RENDERER_COMPOSE || webView == null) {
-                        openChild(null)
-                    } else {
-                        webView.evaluateJavascript(
-                            "window.DictionaryRenderer && window.DictionaryRenderer.resolveRecursiveSelection($matchedLength);",
-                            openChild,
-                        )
-                    }
+                    val nativeAnchor = nativeRecursiveSelection.resolve(matchedLength)
+                    val cssScale = density.density
+                    childPopupRequest = RecursivePopupRequest(
+                        query = matched,
+                        sentence = targetSentence,
+                        sentenceOffset = targetOffset,
+                        tapX = nativeAnchor?.left ?: x?.let { it * cssScale },
+                        tapY = nativeAnchor?.top ?: y?.let { it * cssScale },
+                        anchorWidth = nativeAnchor?.width() ?: 0f,
+                        anchorHeight = nativeAnchor?.height() ?: 0f,
+                        screenAnchor = nativeAnchor != null || x != null || y != null,
+                        deferredResult = resolvedResult,
+                    )
                 } else {
                     nativeRecursiveSelection.clear()
-                    webView?.evaluateJavascript(
-                        "window.DictionaryRenderer && window.DictionaryRenderer.clearRecursiveSelection();",
-                        null,
-                    )
                 }
             }
         } else {
@@ -1753,35 +1482,9 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 frameId != null && lookupStackState.currentFrame?.id == frameId) {
                 readyNativeFrameId = frameId
                 contentReady = true
-                lastRenderedLookupGeneration = publication.generation
                 chimahon.diagnostics.LookupProfiler.mark(lookupStackState.currentFrame?.profilingId ?: 0L, "popup.plan.ready")
                 contentReadyChangeRef.value?.invoke(true)
             }
-        }
-    }
-    val webContentReady: (Boolean) -> Unit = remember {
-        { ready ->
-            if (ready) {
-                // A flush of the pre-result empty page also reports ready; only take the ready
-                // edge once a frame for the current lookup has actually been published.
-                val pub = lookupPublication
-                if (lookupStackState.currentFrame != null &&
-                    pub != null &&
-                    pub.generation == lookupGeneration &&
-                    pub.input === lookupInputRef.value
-                ) {
-                    contentReady = true
-                    lastRenderedLookupGeneration = lookupGeneration
-                }
-            } else {
-                // Hide stale content only when a new top-level lookup
-                // has started. Same-generation invalidations (e.g. Anki
-                // status patches) keep the current content visible.
-                if (lookupGeneration != lastRenderedLookupGeneration) {
-                    contentReady = false
-                }
-            }
-            contentReadyChangeRef.value?.invoke(ready)
         }
     }
 
@@ -1794,28 +1497,51 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         else -> recursiveTabs.size > 1
     }
 
+    val nativeChromeStyle = eu.kanade.tachiyomi.ui.dictionary.compose.rememberResolvedNativeChromeStyle(
+        customCss = customCss,
+        fontSize = popupFontSizePref,
+        eInkMode = eInkMode,
+        compactGlossary = compactGlossary,
+    )
+
+    val headerTabScrollState = rememberScrollState()
+    var headerTabsHeightPx by remember { mutableIntStateOf(0) }
+
     @Composable
     fun RecursiveLookupChrome() {
         if (!showRecursiveChrome) return
-        val scrollState = rememberScrollState()
         val chromeBackground = if (eInkMode) {
             if (isDark) Color.Black else Color.White
         } else {
-            BgColor
+            nativeChromeStyle.tabsBg ?: nativeChromeStyle.bgColor
         }
         val chromeText = if (eInkMode) {
             if (isDark) Color.White else Color.Black
         } else {
-            colorScheme.onSurface
+            nativeChromeStyle.tabColor ?: nativeChromeStyle.textColor
         }
-        val chromeBorder = if (eInkMode) chromeText else colorScheme.outlineVariant
-        val chromeAccent = if (eInkMode) chromeText else colorScheme.primary
-        val chromeOnAccent = if (eInkMode) chromeBackground else colorScheme.onPrimary
-        val tabShape = RoundedCornerShape(if (eInkMode) 0.dp else 20.dp)
+        val chromeBorder = if (eInkMode) chromeText else (nativeChromeStyle.tabsBorderColor ?: colorScheme.outlineVariant)
+        val tabBorder = if (eInkMode) chromeText else (nativeChromeStyle.tabBorderColor ?: chromeBorder)
+        val tabBg = if (eInkMode) Color.Transparent else (nativeChromeStyle.tabBg ?: Color.Transparent)
+        val chromeAccent = if (eInkMode) chromeText else (nativeChromeStyle.tabActiveBg ?: colorScheme.primary)
+        val chromeActiveBorder = if (eInkMode) chromeText else (nativeChromeStyle.tabActiveBorderColor ?: chromeAccent)
+        val chromeOnAccent = if (eInkMode) chromeBackground else (nativeChromeStyle.tabActiveColor ?: colorScheme.onPrimary)
+        val tabShape = RoundedCornerShape(if (eInkMode) 0.dp else (nativeChromeStyle.tabRadiusDp ?: 20f).dp)
+        val barPadH = (nativeChromeStyle.tabsPadHDp ?: 12f).dp
+        val barPadV = (nativeChromeStyle.tabsPadVDp ?: 8f).dp
+        val barGap = (nativeChromeStyle.tabsGapDp ?: 6f).dp
+        val tabPadH = (nativeChromeStyle.tabPadHDp ?: 12f).dp
+        val tabPadV = (nativeChromeStyle.tabPadVDp ?: 5f).dp
+        val tabTextStyle = if (nativeChromeStyle.tabBold) {
+            MaterialTheme.typography.labelMedium.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold)
+        } else {
+            MaterialTheme.typography.labelMedium
+        }
 
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { headerTabsHeightPx = it.size.height }
                 .drawBehind {
                     val stroke = 1.dp.toPx()
                     drawLine(
@@ -1832,8 +1558,9 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(scrollState)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .horizontalScroll(headerTabScrollState)
+                    .padding(horizontal = barPadH, vertical = barPadV),
+                horizontalArrangement = Arrangement.spacedBy(barGap),
             ) {
                 if (recursiveNavMode == "stack") {
                     Surface(
@@ -1843,16 +1570,16 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                                 onBack()
                             },
                         shape = tabShape,
-                        color = chromeBackground,
+                        color = if (tabBg.alpha > 0f) tabBg else chromeBackground,
                         contentColor = chromeText,
-                        border = BorderStroke(1.dp, chromeBorder),
+                        border = BorderStroke(1.dp, tabBorder),
                     ) {
                         Text(
                             text = "\u2190 Back",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                            style = tabTextStyle,
+                            modifier = Modifier.padding(horizontal = tabPadH, vertical = tabPadV),
                         )
                     }
                 } else {
@@ -1861,16 +1588,15 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                         Surface(
                             modifier = Modifier
                                 .height(30.dp)
-                                .padding(end = 6.dp)
                                 .clickable(enabled = !active) {
                                     onTabSelect(index)
                                 },
                             shape = tabShape,
-                            color = if (active) chromeAccent else Color.Transparent,
+                            color = if (active) chromeAccent else tabBg,
                             contentColor = if (active) chromeOnAccent else chromeText,
                             border = BorderStroke(
                                 1.dp,
-                                if (active) chromeAccent else chromeBorder,
+                                if (active) chromeActiveBorder else tabBorder,
                             ),
                             shadowElevation = if (active && !eInkMode) 2.dp else 0.dp,
                         ) {
@@ -1878,8 +1604,8 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                                 text = tab.label.take(20) + if (tab.label.length > 20) "\u2026" else "",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                style = tabTextStyle,
+                                modifier = Modifier.padding(horizontal = tabPadH, vertical = tabPadV),
                             )
                         }
                     }
@@ -1893,17 +1619,18 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         val chromeBackground = if (eInkMode) {
             if (isDark) Color.Black else Color.White
         } else {
-            BgColor
+            nativeChromeStyle.bgColor
         }
         val chromeText = if (eInkMode) {
             if (isDark) Color.White else Color.Black
         } else {
-            colorScheme.onSurface
+            nativeChromeStyle.textColor
         }
-        val chromeBorder = if (eInkMode) chromeText else colorScheme.outlineVariant
+        val chromeBorder = if (eInkMode) chromeText else (nativeChromeStyle.tabsBorderColor ?: colorScheme.outlineVariant)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { headerTabsHeightPx = it.size.height }
                 .drawBehind {
                     val stroke = 1.dp.toPx()
                     drawLine(
@@ -1935,7 +1662,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                     modifier = Modifier
                         .size(28.dp)
                         .clickable(
-                            indication = null,
+                            indication = if (eInkMode) null else androidx.compose.material3.ripple(bounded = true, color = chromeText),
                             interactionSource = remember { MutableInteractionSource() },
                         ) { dismissPopup() },
                     shape = RoundedCornerShape(if (eInkMode) 0.dp else 14.dp),
@@ -1983,29 +1710,30 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 // Reveal state is read in the draw phase on purpose: flipping `contentReady` must
                 // repaint, not recompose the popup (it was one of the 4.25 compositions per open).
                 .graphicsLayer {
-                    val readyForRenderer = if (rendererMode == DictionaryPreferences.RENDERER_COMPOSE) {
-                        readyNativeFrameId == currentFrame?.id
-                    } else {
-                        lastRenderedLookupGeneration == lookupGeneration
-                    }
+                    val readyForRenderer = readyNativeFrameId == currentFrame?.id
                     alpha = if ((currentFrame != null && contentReady && frameCurrent && readyForRenderer) || errorMessage != null) 1f else 0f
                 }
                 .drawWithContent {
                     drawContent()
-                    val requestId = if (visible && contentReady &&
-                        (rendererMode != DictionaryPreferences.RENDERER_COMPOSE || readyNativeFrameId == currentFrame?.id)) currentFrame?.profilingId ?: 0L else 0L
+                    val requestId = if (visible && contentReady && readyNativeFrameId == currentFrame?.id) {
+                        currentFrame?.profilingId ?: 0L
+                    } else 0L
                     if (requestId != 0L && revealedFrame[0] != requestId) {
                         revealedFrame[0] = requestId
                         chimahon.diagnostics.LookupProfiler.mark(requestId, "popup.ready_container.draw")
                     }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(popupSwipeToDismissPref, popupSwipeThresholdPref) {
                     if (!popupSwipeToDismissPref) return@pointerInput
                     awaitPointerEventScope {
                         while (true) {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                            val ignoreHeight = with(density) { 48.dp.toPx() }
-                            if (down.position.y < ignoreHeight) continue
+                            if (nativeTextSelectionActive) continue
+                            if (showRecursiveChrome && recursiveNavMode != "stack" &&
+                                headerTabScrollState.maxValue > 0 && down.position.y < headerTabsHeightPx
+                            ) {
+                                continue
+                            }
 
                             var totalDragX = 0f
                             var totalDragY = 0f
@@ -2034,9 +1762,9 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 ) {
                     // Consume taps on the popup itself to prevent them from falling through to the reader
                 },
-            shape = RoundedCornerShape(if (eInkMode) 0.dp else 8.dp),
+            shape = RoundedCornerShape(if (eInkMode) 0.dp else (nativeChromeStyle.popupRadiusDp ?: 8f).dp),
             border = if (eInkMode) BorderStroke(1.dp, if (isDark) Color.White else Color.Black) else null,
-            color = BgColor,
+            color = if (eInkMode) BgColor else nativeChromeStyle.bgColor,
             tonalElevation = 0.dp,
             shadowElevation = if (eInkMode) 0.dp else 6.dp,
         ) {
@@ -2085,28 +1813,26 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                         .fillMaxWidth()
                         .weight(1f),
                 ) {
-                    val nativeContent = rendererMode == DictionaryPreferences.RENDERER_COMPOSE
-                    if (nativeContent && (!visible || currentFrame == null || !nativeFrameCurrent)) {
-                        // Only WebView needs a warm offscreen shell. Native also stays unmounted
-                        // until a frame exists: composing it against the pre-result empty list builds
-                        // an empty plan whose ready callback would reveal the popup before the real
-                        // content is there.
+                    if (!visible || currentFrame == null || !frameCurrent) {
+                        // Stay unmounted until a frame exists: composing against an empty list
+                        // would build an empty plan whose ready callback reveals a blank popup.
                         Spacer(Modifier.fillMaxSize())
-                    } else if (nativeContent) {
+                    } else {
                         CompositionLocalProvider(LocalNativeRecursiveSelection provides nativeRecursiveSelection) {
                         androidx.compose.runtime.SideEffect { nativeRecursiveSelection.color = colorScheme.primary.toArgb() }
                         DictionaryEntryCompose(
                             historyScrollState = historyScrollState,
+                            historyCardStates = historyCardStatesForFrame,
                             cardPreparation = cardPreparation,
                             renderPreparation = renderPreparation,
 
-                            planSlot = currentFrame?.planSlot,
+                            planSlot = currentFrame.planSlot,
                             viewportWidthPx = with(density) { actualWidthDp.roundToPx() },
-                            profilingId = currentFrame?.profilingId ?: 0L,
+                            profilingId = currentFrame.profilingId,
                             results = results,
                             styles = styles,
                             mediaDataUris = mediaDataUris,
-                            placeholder = if (currentFrame == null) "" else "No results found",
+                            placeholder = "No results found",
                             fontSize = popupFontSizePref,
                             showFrequencyHarmonic = showFreqHarmonic,
                             showFrequencyAverage = showFreqAverage,
@@ -2150,46 +1876,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                             modifier = Modifier.fillMaxSize(),
                         )
                         }
-                    } else if (webView != null) {
-                        DictionaryEntryWebView(
-                            results = results,
-                            styles = styles,
-                            mediaDataUris = mediaDataUris,
-                            placeholder = if (currentFrame == null) "" else "No results found",
-                            headerText = lookupString.take(20) + if (lookupString.length > 20) "…" else "",
-                            fontSize = popupFontSizePref,
-                            showFrequencyHarmonic = showFreqHarmonic,
-                            showFrequencyAverage = showFreqAverage,
-                            groupTerms = groupTerms,
-                            showPitchDiagram = showPitchDiagram,
-                            showPitchNumber = showPitchNumber,
-                            showPitchText = showPitchText,
-                            activeProfile = activeProfile,
-                            existingExpressions = existingExpressions,
-                            tabs = lookupStackState.buildTabs(),
-                            recursiveNavMode = recursiveNavMode,
-                            renderRecursiveChrome = false,
-                            customCss = customCss,
-                            wordAudioEnabled = wordAudioEnabled,
-                            // Suppress autoplay when the popup is hidden (warm shell still in
-                            // composition). Without this the WebView fires audio on a new lookup
-                            // result even while the popup is invisible to the user.
-                            wordAudioAutoplayOverride = if (visible) wordAudioAutoplay else false,
-                            groupPitches = groupPitches,
-                            requestFocusOnMount = true,
-                            entryJsons = entryJsons,
-                            webViewProvider = { webView },
-                            onAnkiLookup = onAnkiLookup,
-                            onAnkiQuickAdd = onAnkiQuickAdd,
-                            onRecursiveLookup = onRecursiveLookup,
-                            onTabSelect = onTabSelect,
-                            onBack = onBack,
-                            hideOnContentInvalidated = true,
-                            isLoading = isLoading,
-                            onContentReadyChange = webContentReady,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                        }
+                    }
 
                 if (errorMessage != null) {
                     Text(
@@ -2203,12 +1890,8 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
         }
     }
 
-    // Warm shell: when not visible, render offscreen with alpha=0.
-    // The WebView stays in composition, pageReady stays true.
-    val hideOffset = (-10_000).dp
-
-    if (usePopup) {
-        if (visible) {
+    if (visible) {
+        if (usePopup) {
             Popup(
                 offset = IntOffset(layoutResult.x.roundToInt(), layoutResult.y.roundToInt()),
                 onDismissRequest = { dismissPopup() },
@@ -2220,47 +1903,40 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
                 PopupContent()
             }
         } else {
-            // Offscreen — keeps composable alive
-            Box(Modifier.offset(x = hideOffset, y = hideOffset).alpha(0f)) {
-                PopupContent()
-            }
-        }
-    } else {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val readyForRenderer = if (rendererMode == DictionaryPreferences.RENDERER_COMPOSE) {
-                        readyNativeFrameId == currentFrame?.id
-                    } else {
-                        lastRenderedLookupGeneration == lookupGeneration
-                    }
-                    alpha = if (visible && ((currentFrame != null && contentReady && frameCurrent && readyForRenderer) || errorMessage != null)) 1f else 0f
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val readyForRenderer = readyNativeFrameId == currentFrame?.id
+                        alpha = if ((currentFrame != null && contentReady && frameCurrent && readyForRenderer) || errorMessage != null) 1f else 0f
+                    },
+            ) {
+                if (dismissOnOutsideTap) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() },
+                            ) {
+                                dismissPopup()
+                            }
+                    )
                 }
-                .offset(
-                    x = with(LocalDensity.current) { if (visible) layoutResult.x.toDp() else hideOffset },
-                    y = with(LocalDensity.current) { if (visible) layoutResult.y.toDp() else hideOffset },
-                )
-        ) {
-            if (dismissOnOutsideTap) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            indication = null,
-                            interactionSource = remember { MutableInteractionSource() },
-                        ) {
-                            dismissPopup()
-                        }
-                )
+                    modifier = Modifier.offset(
+                        x = with(LocalDensity.current) { layoutResult.x.toDp() },
+                        y = with(LocalDensity.current) { layoutResult.y.toDp() },
+                    ),
+                ) {
+                    PopupContent()
+                }
             }
-            PopupContent()
         }
     }
 
     childPopupRequest?.let { request ->
-        val childPopupWebView = if (rendererMode == DictionaryPreferences.RENDERER_COMPOSE) null
-            else eu.kanade.tachiyomi.ui.dictionary.rememberDictionaryPopupWebView(activeProfile.languageCode)
+        androidx.compose.runtime.key(request) {
         val closeChromePx = if (dismissOnOutsideTap && recursiveNavMode == "popup") {
             with(density) { 32.dp.toPx() }
         } else {
@@ -2276,13 +1952,8 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             onDismiss = {
                 childPopupRequest = null
                 nativeRecursiveSelection.clear()
-                webView?.evaluateJavascript(
-                    "window.DictionaryRenderer && window.DictionaryRenderer.clearRecursiveSelection();",
-                    null,
-                )
             },
             dismissOnOutsideTap = true,
-            webView = childPopupWebView,
             repository = repository,
             anchorX = tapScreenX,
             anchorY = tapScreenY,
@@ -2340,6 +2011,7 @@ private fun OcrLookupPopupImpl(params: OcrLookupPopupParams) {
             },
             onDismiss = { pendingMineOptions = null },
         )
+        }
     }
 }
 

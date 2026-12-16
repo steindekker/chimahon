@@ -48,6 +48,7 @@ class DictionaryRepository(
         val profile: AnkiProfile,
         val koreanParserMode: String,
         val paths: DictionaryPaths,
+        val maxResults: Int = 20,
     )
 
     private data class CoalescedLookup(
@@ -122,7 +123,13 @@ class DictionaryRepository(
         }
     }
 
-    fun lookup(query: String, paths: DictionaryPaths, languageCode: String = "", profilingId: Long = 0): LookupResult2 {
+    fun lookup(
+        query: String,
+        paths: DictionaryPaths,
+        languageCode: String = "",
+        profilingId: Long = 0,
+        maxResults: Int = 20,
+    ): LookupResult2 {
         val requestId = profilingId.takeIf { it != 0L } ?: LookupProfiler.start(query)
 
         // Warm up BEFORE taking the read lock. `ReentrantReadWriteLock` cannot upgrade a held read
@@ -155,8 +162,8 @@ class DictionaryRepository(
         val usedNativeLookup = effectiveLang == "ja" || genericDeinflector == null
 
         fun nativeLookup() = LookupProfiler.section(requestId, "jni.lookup") {
-            if (requestId != 0L) HoshiDicts.lookupProfiled(activeSession, query, 20, 25, requestId).toList()
-            else HoshiDicts.lookup(activeSession, query, 20, 25).toList()
+            if (requestId != 0L) HoshiDicts.lookupProfiled(activeSession, query, maxResults, 25, requestId).toList()
+            else HoshiDicts.lookup(activeSession, query, maxResults, 25).toList()
         }
 
         var dictionaryDeinflectionsApplied = false
@@ -168,7 +175,7 @@ class DictionaryRepository(
                     LookupProfiler.section(requestId, "jni.query") { HoshiDicts.query(activeSession, candidate) }
                 },
                 preProcess = null,
-                maxResults = 20,
+                maxResults = maxResults,
             )
             dictionaryDeinflectionsApplied = resolution.modified
             resolution.results
@@ -206,12 +213,12 @@ class DictionaryRepository(
                     LookupProfiler.section(requestId, "jni.query") { HoshiDicts.query(activeSession, candidate) }
                 },
                 preProcess = { deinflector.preProcess(it) },
-                maxResults = 20,
+                maxResults = maxResults,
             )
             if (resolution.modified) {
                 resolution.results
             } else {
-                finalResults.distinctBy { it.term.expression to it.term.reading }.take(20)
+                finalResults.distinctBy { it.term.expression to it.term.reading }.take(maxResults)
             }
         }
 
@@ -240,11 +247,58 @@ class DictionaryRepository(
      * preceding identical lookup instead of repeating the native query. Only the latest
      * successful result is retained, and a hit is consumed rather than cached indefinitely.
      */
+    /**
+     * Returns the longest matched code-point length at the start of [query] without materializing
+     * glossaries, frequencies, pitches, or overwriting the active lookup / coalesced cache.
+     */
+    fun matchLength(
+        query: String,
+        paths: DictionaryPaths,
+        languageCode: String = "",
+        scanLength: Int = 16,
+    ): Int {
+        if (query.isEmpty() || scanLength <= 0 || paths.termPaths.isEmpty()) return 0
+        warmUp(paths)
+        return readLocked {
+            val activeSession = session ?: return@readLocked 0
+            val effectiveLang = languageCode.lowercase()
+            val genericDeinflector = if (effectiveLang == "ja") null else {
+                if (effectiveLang == "ko" && koreanParserMode() == KoreanParserMode.Analyzer) {
+                    KoreanAnalyzerDeinflector
+                } else {
+                    chimahon.dictionary.DeinflectorRegistry.get(effectiveLang)
+                }
+            }
+            if (effectiveLang == "ja" || genericDeinflector == null) {
+                HoshiDicts.matchLength(activeSession, query, scanLength)
+            } else {
+                val maxCp = minOf(scanLength, query.codePointCount(0, query.length))
+                var endIdx = query.offsetByCodePoints(0, maxCp)
+                for (cpCount in maxCp downTo 1) {
+                    val substring = query.substring(0, endIdx)
+                    val seen = HashSet<String>()
+                    for (preprocessed in genericDeinflector.preProcess(substring)) {
+                        for (deinflected in genericDeinflector.deinflect(preprocessed, effectiveLang)) {
+                            if (seen.add(deinflected.text) && HoshiDicts.hasTerm(activeSession, deinflected.text)) {
+                                return@readLocked cpCount
+                            }
+                        }
+                    }
+                    if (cpCount > 1) {
+                        endIdx = query.offsetByCodePoints(endIdx, -1)
+                    }
+                }
+                0
+            }
+        }
+    }
+
     fun lookupWithSearchResolution(
         query: String,
         paths: DictionaryPaths,
         activeProfile: AnkiProfile,
         profilingId: Long = 0,
+        maxResults: Int = 20,
     ): LookupResult2 {
         val key = CoalescedLookupKey(
             query = query,
@@ -252,6 +306,7 @@ class DictionaryRepository(
             profile = activeProfile,
             koreanParserMode = koreanParserMode(),
             paths = paths,
+            maxResults = maxResults,
         )
         synchronized(coalescedLookupLock) {
             val pending = coalescedLookup
@@ -268,7 +323,7 @@ class DictionaryRepository(
         paths.termPaths.forEachIndexed { index, path -> LookupProfiler.mark(requestId, "dictionary.term.$index", path) }
         paths.freqPaths.forEachIndexed { index, path -> LookupProfiler.mark(requestId, "dictionary.freq.$index", path) }
         paths.pitchPaths.forEachIndexed { index, path -> LookupProfiler.mark(requestId, "dictionary.pitch.$index", path) }
-        fun lookupOne(text: String) = lookup(text, paths, activeProfile.languageCode, requestId)
+        fun lookupOne(text: String) = lookup(text, paths, activeProfile.languageCode, requestId, maxResults = maxResults)
         val result = if (effectiveSearchResolution(activeProfile.searchResolution, activeProfile.languageCode) != AnkiProfile.SEARCH_RESOLUTION_WORD) {
             lookupOne(query)
         } else {
@@ -319,6 +374,17 @@ class DictionaryRepository(
         } catch (e: Exception) {
             Log.e("DictionaryRepo", "queryKanji failed for '$char'", e)
             null
+        }
+    }
+
+    fun invalidateSession() {
+        sessionLock.writeLock().lock()
+        try {
+            configuredPaths = DictionaryPaths()
+            lastWarmedProfileId = ""
+            clearCoalescedLookup()
+        } finally {
+            sessionLock.writeLock().unlock()
         }
     }
 
@@ -451,7 +517,7 @@ class DictionaryRepository(
     )
 
     companion object {
-        private const val MAX_PRELOADED_MEDIA_ITEMS = 20
+        private const val MAX_PRELOADED_MEDIA_ITEMS = 100
         private const val MAX_PRELOADED_MEDIA_BYTES = 256 * 1024
 
         /** Type directories a dictionary folder can live in, in primary order. */
@@ -480,8 +546,8 @@ class DictionaryRepository(
          */
         private fun migrateSingleFlatDictionary(flatDir: File, dictionariesDir: File) {
             val dictName = flatDir.name
-            if (!File(flatDir, "hash.table").isFile) {
-                Log.w("DictMigration", "Skipping '$dictName' — no hash.table")
+            if (!File(flatDir, "hash.table").isFile && !File(flatDir, "phf.table").isFile) {
+                Log.w("DictMigration", "Skipping '$dictName' — no hash.table or phf.table")
                 return
             }
             try {

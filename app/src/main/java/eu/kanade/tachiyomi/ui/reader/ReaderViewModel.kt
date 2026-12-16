@@ -1984,7 +1984,7 @@ class ReaderViewModel @JvmOverloads constructor(
                 val models = Injekt.get<ModelDownloader>()
                 if (!models.isDownloaded) models.triggerDownload()
                 val bridge = Injekt.get<LocalOcrBridge>()
-                check(models.isDownloaded && bridge.isAvailable && bridge.init()) { "Local OCR is not ready" }
+                check(models.isDownloaded && bridge.isAvailable && bridge.init()) { "Chrome AI OCR is not ready" }
             }
             OcrEngineType.PADDLE -> {
                 val models = Injekt.get<ModelDownloader>()
@@ -2077,11 +2077,28 @@ class ReaderViewModel @JvmOverloads constructor(
             ocrCache[cacheKey]?.let { return it }
         }
 
-        return if (ocrSource.persistsOcrResults) {
-            loadCachedOcrBlocks(page, ocrSource).orEmpty()
-        } else {
-            emptyList()
-        }
+        return loadCachedOcrBlocks(page, ocrSource).orEmpty()
+    }
+
+    private suspend fun loadDiskOcrBlocks(
+        manga: Manga,
+        chapter: Chapter,
+        source: Source,
+        pageIndex: Int,
+        ocrSource: ReaderOcrSource,
+    ): List<eu.kanade.tachiyomi.ui.reader.viewer.OcrTextBlock>? {
+        val variant = ocrSource.persistentCacheVariant
+        val blocks = (
+            if (variant != null) {
+                ocrCacheManager.loadOcrBlocks(manga, chapter, source, pageIndex, cacheVariant = variant)
+                    ?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+            ) ?: ocrCacheManager.loadOcrBlocks(manga, chapter, source, pageIndex, cacheVariant = null)
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return blocks.map { it.toViewerBlock() }
     }
 
     private suspend fun loadCachedOcrBlocks(
@@ -2094,15 +2111,7 @@ class ReaderViewModel @JvmOverloads constructor(
         val mangaSource = sourceManager.getOrStub(manga.source)
         val cacheKey = OcrCacheKey(chapterId = chapterId, pageIndex = page.index, ocrSource = ocrSource)
 
-        val diskBlocks = ocrCacheManager.loadOcrBlocks(
-            manga = manga,
-            chapter = domainChapter,
-            source = mangaSource,
-            pageIndex = page.index,
-            cacheVariant = ocrSource.persistentCacheVariant,
-        )
-            ?.takeIf { it.isNotEmpty() }
-            ?.map { it.toViewerBlock() }
+        val diskBlocks = loadDiskOcrBlocks(manga, domainChapter, mangaSource, page.index, ocrSource)
             ?: return null
 
         return ocrCacheMutex.withLock {
@@ -2684,6 +2693,15 @@ class ReaderViewModel @JvmOverloads constructor(
             }
         }
 
+        loadDiskOcrBlocks(manga, domainChapter, source, page.index, ocrSource)?.let { viewerBlocks ->
+            ocrCacheMutex.withLock {
+                ocrCache[cacheKey] = viewerBlocks
+                trimOcrCacheLocked()
+            }
+            logcat { "OCR disk hit: chapter=$chapterId page=${page.index} blocks=${viewerBlocks.size}" }
+            return viewerBlocks
+        }
+
         val mokuroUrl = if (ocrSource.usesMokuro) {
             buildMokuroExtensionUrl(manga, domainChapter, source)
         } else {
@@ -2716,24 +2734,6 @@ class ReaderViewModel @JvmOverloads constructor(
         }
 
         if (ocrSource == ReaderOcrSource.MOKURO) return emptyList()
-
-        if (ocrSource.persistsOcrResults) {
-            val diskBlocks = ocrCacheManager.loadOcrBlocks(
-                manga = manga,
-                chapter = domainChapter,
-                source = source,
-                pageIndex = page.index,
-                cacheVariant = ocrSource.persistentCacheVariant,
-            )
-            if (diskBlocks != null && diskBlocks.isNotEmpty()) {
-                ocrCacheMutex.withLock {
-                    ocrCache[cacheKey] = diskBlocks.map { it.toViewerBlock() }
-                    trimOcrCacheLocked()
-                }
-                logcat { "OCR disk hit: chapter=$chapterId page=${page.index} blocks=${diskBlocks.size}" }
-                return diskBlocks.map { it.toViewerBlock() }
-            }
-        }
 
         return try {
             val rawImageBytes = withIOContext {

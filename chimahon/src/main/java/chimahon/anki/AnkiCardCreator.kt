@@ -115,6 +115,7 @@ object Marker {
     const val POPUP_SELECTION_TEXT = "popup-selection-text"
     const val SELECTED_GLOSSARY = "selected-glossary"
     const val SELECTED_GLOSSARY_NO_FALLBACK = "selected-glossary-no-fallback"
+    const val SELECTED_GLOSSARY_FIRST_FALLBACK = "selected-glossary-first-fallback"
     const val MEDIA_NAME = "media-name"
     const val WORD_AUDIO = "word-audio"
     const val SENTENCE_AUDIO = "sentence-audio"
@@ -122,7 +123,7 @@ object Marker {
     val ALL: List<String> = listOf(
         // Core/Common
         EXPRESSION, READING, GLOSSARY, SENTENCE, SCREENSHOT, COVER, WORD_AUDIO, AUDIO,
-        SELECTED_GLOSSARY, SELECTED_GLOSSARY_NO_FALLBACK, SINGLE_GLOSSARY,
+        SELECTED_GLOSSARY, SELECTED_GLOSSARY_NO_FALLBACK, SELECTED_GLOSSARY_FIRST_FALLBACK, SINGLE_GLOSSARY,
 
         // Furigana
         FURIGANA, FURIGANA_PLAIN,
@@ -549,16 +550,6 @@ object AnkiCardCreator {
         }
     }
 
-    private fun filterToSingleGlossary(result: LookupResult, glossaryIndex: Int): LookupResult {
-        val glossary = result.term.glossaries.getOrNull(glossaryIndex) ?: return result
-        val filteredGlossaries = arrayOf(glossary)
-        return result.copy(
-            term = result.term.copy(
-                glossaries = filteredGlossaries,
-            ),
-        )
-    }
-
     suspend fun checkExistingCards(
         context: Context,
         expressions: List<String>,
@@ -694,18 +685,15 @@ object AnkiCardCreator {
             return categoriesByNormalizedName[normalizeDictionaryName(dictName)] ?: DictionaryCategory.NONE
         }
 
-        fun glossariesForGeneral(glossaryIndex: Int?, selectedDict: String?): Array<GlossaryEntry> {
+        // The general {glossary} family always exports every non-excluded dictionary;
+        // the popup's selected dictionary only affects the selected-glossary markers.
+        fun glossariesForGeneral(glossaryIndex: Int?): Array<GlossaryEntry> {
             if (orderedGlossaries.isEmpty()) return emptyArray()
             if (glossaryIndex != null && glossaryIndex >= 0) {
                 val entry = orderedGlossaries.getOrNull(glossaryIndex)
                 return if (entry != null) arrayOf(entry) else emptyArray()
             }
-            val selected = selectedDict?.takeIf { it.isNotBlank() }
-            return if (selected != null) {
-                orderedGlossaries.filter { it.dictName.contains(selected, ignoreCase = true) }.toTypedArray()
-            } else {
-                nonExcludedGlossaries
-            }
+            return nonExcludedGlossaries
         }
 
         fun glossariesForFirst(glossaryIndex: Int?): Array<GlossaryEntry> {
@@ -1131,7 +1119,7 @@ object AnkiCardCreator {
         Marker.FURIGANA_PLAIN -> buildFuriganaPlain(result.term.expression, result.term.reading)
         Marker.AUDIO -> wordAudioFilename?.let { "[sound:$it]" } ?: ""
         Marker.GLOSSARY -> buildGlossary(
-            exportOptions.glossariesForGeneral(glossaryIndex, selectedDict),
+            exportOptions.glossariesForGeneral(glossaryIndex),
             brief = false,
             noDictTag = false,
             firstOnly = false,
@@ -1139,7 +1127,7 @@ object AnkiCardCreator {
             exportMedia = exportMedia,
         )
         Marker.GLOSSARY_BRIEF -> buildGlossary(
-            exportOptions.glossariesForGeneral(glossaryIndex, selectedDict),
+            exportOptions.glossariesForGeneral(glossaryIndex),
             brief = true,
             noDictTag = false,
             firstOnly = false,
@@ -1147,7 +1135,7 @@ object AnkiCardCreator {
             exportMedia = exportMedia,
         )
         Marker.GLOSSARY_NO_DICT -> buildGlossary(
-            exportOptions.glossariesForGeneral(glossaryIndex, selectedDict),
+            exportOptions.glossariesForGeneral(glossaryIndex),
             brief = false,
             noDictTag = true,
             firstOnly = false,
@@ -1195,11 +1183,11 @@ object AnkiCardCreator {
             exportMedia = exportMedia,
         )
         Marker.GLOSSARY_PLAIN -> buildGlossaryPlain(
-            exportOptions.glossariesForGeneral(glossaryIndex, selectedDict),
+            exportOptions.glossariesForGeneral(glossaryIndex),
             noDictTag = false,
         )
         Marker.GLOSSARY_PLAIN_NO_DICT -> buildGlossaryPlain(
-            exportOptions.glossariesForGeneral(glossaryIndex, selectedDict),
+            exportOptions.glossariesForGeneral(glossaryIndex),
             noDictTag = true,
         )
         Marker.SENTENCE -> cloze?.let { escapeHtml(it.sentence) } ?: ""
@@ -1262,6 +1250,29 @@ object AnkiCardCreator {
         }
         Marker.POPUP_SELECTION_TEXT -> popupSelection?.let { escapeHtmlWithLineBreaks(it) } ?: ""
         Marker.SELECTED_GLOSSARY -> {
+            val selected = selectedDict?.takeIf { it.isNotBlank() }
+            if (selected != null) {
+                buildGlossary(
+                    exportOptions.orderedGlossaries,
+                    brief = false,
+                    noDictTag = false,
+                    firstOnly = false,
+                    dictionaryFilter = selected,
+                    styles = styles,
+                    exportMedia = exportMedia,
+                )
+            } else {
+                renderMarker(
+                    Marker.GLOSSARY,
+                    result,
+                    glossaryIndex = glossaryIndex,
+                    styles = styles,
+                    exportMedia = exportMedia,
+                    exportOptions = exportOptions,
+                )
+            }
+        }
+        Marker.SELECTED_GLOSSARY_FIRST_FALLBACK -> {
             val selected = selectedDict?.takeIf { it.isNotBlank() }
             if (selected != null) {
                 buildGlossary(

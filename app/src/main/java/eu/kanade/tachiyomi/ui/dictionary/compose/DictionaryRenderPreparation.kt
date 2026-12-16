@@ -103,7 +103,7 @@ internal fun rememberDictionaryPlanBuilder(width: Int, fontSize: Int, eInkMode: 
         DictionaryPlanBuilder(context, appearance,
             NativeGlossaryLayoutContext(dictionaryBaseStyle(appearance.onBg, fontSize, customFamily), density, direction,
                 resolver, appearance.secondary, appearance.border, width, fontFiles, language, customFamily,
-                compactGlossary, compactTags, defaultFontFamily), customCss, profile, groupTerms, cardOptions) { name ->
+                compactGlossary, compactTags, defaultFontFamily, eInk = eInkMode), customCss, profile, groupTerms, cardOptions) { name ->
             if (environment == null) getDictionaryTitle(context, name) else environment.dictionaryTitles[name] ?: name
         }
     }
@@ -237,10 +237,29 @@ internal class DictionaryPlanBuilder(
             val workByCard = ArrayList<ArrayList<GlossaryLayoutWork>>(planCards.size)
             val seen = IdentityHashMap<List<StructuredNode>, Boolean>()
             var glossCount = 0
+            val cardCss = cssMap[""] ?: ParsedCss.EMPTY
+            val chromeStyle = if (customCss.isBlank()) {
+                NativeChromeStyle.defaults(
+                    appearance.onBg, appearance.bg, appearance.border,
+                    appearance.accent, appearance.colorScheme.onPrimary,
+                )
+            } else {
+                NativeChromeStyle.resolve(
+                    css = cardCss.nativeSourceCss,
+                    fontSize = layout.style.fontSize.value * layout.density.fontScale,
+                    dark = appearance.isDark,
+                    eInk = appearance.eInk,
+                    compactGlossary = layout.compactGlossary,
+                    defaultFg = appearance.onBg,
+                    defaultBg = appearance.bg,
+                    defaultBorder = appearance.border,
+                    defaultAccent = appearance.accent,
+                    defaultOnAccent = appearance.colorScheme.onPrimary,
+                )
+            }
             NativeRenderDiagnostics.elapsed(id, planId, "plan.work.build") {
-                val cardTheme = NativeCardTheme(appearance)
                 for (card in planCards) {
-                    val built = buildCard(card, cssMap, layout, profile, cardTheme, cardOptions, resolveTitle)
+                    val built = buildCard(card, cssMap, layout, profile, cardCss, chromeStyle, cardOptions, resolveTitle)
                     presentation.add(built.shown)
                     cardPieces.add(built.pieces)
                     val items = ArrayList<GlossaryLayoutWork>()
@@ -250,7 +269,7 @@ internal class DictionaryPlanBuilder(
                         if (piece.group >= 0 && piece.expanded != null && piece.expanded != built.groups[piece.group].initiallyExpanded) continue
                         if (seen.put(piece.nodes, true) != null) continue
                         items.add(GlossaryLayoutWork(piece.nodes, piece.dictionary, nativeCoreSourceSize(piece.nodes),
-                            piece.css, piece.width, glossCount++))
+                            piece.css, piece.width, glossCount++, piece.definitionIndex))
                     }
                     workByCard.add(items)
                 }
@@ -258,7 +277,7 @@ internal class DictionaryPlanBuilder(
             fun nativeCardsFor(range: IntRange): List<NativeTermCard> = range.map { i ->
                 val own = IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>()
                 cardPieces[i].forEach { piece -> documents[piece.nodes]?.let { own[piece.nodes] = it } }
-                NativeTermCard(planCards[i], cardPieces[i], presentation[i], layout, own, id, appearance, i)
+                NativeTermCard(planCards[i], cardPieces[i], presentation[i], layout, own, id, appearance, i, chromeStyle)
             }
             fun planFor(count: Int, cards: List<NativeTermCard>): RenderPlan {
                 /* A published plan must own an immutable snapshot: the worker keeps filling
@@ -267,49 +286,80 @@ internal class DictionaryPlanBuilder(
                 snapshot.putAll(documents)
                 return RenderPlan(entryJsons?.mapNotNull { parseKanjiEntryJson(it) } ?: emptyList(), cssMap,
                     planCards.take(count), snapshot, presentation.take(count), layout,
-                    nativeCards = cards, profilingPlanId = planId)
+                    nativeCards = cards, profilingPlanId = planId, chromeStyle = chromeStyle)
+            }
+            suspend fun prepareWorkParallel(work: List<GlossaryLayoutWork>): List<IdentityHashMap<List<StructuredNode>, NativeGlossaryDocument>> {
+                if (work.isEmpty()) return emptyList()
+                if (work.size == 1 || glossaryWorkerCount <= 1) {
+                    val iterator = work.iterator()
+                    return listOf(prepareGlossaryBatch(id, { if (iterator.hasNext()) iterator.next() else null }, layout, planId))
+                }
+                return coroutineScope {
+                    val count = minOf(glossaryWorkerCount, work.size).coerceAtLeast(1)
+                    // Balance text, not DOM size. A markup-heavy gloss has a large sourceWeight
+                    // with almost no text (124 utf16), while a bucket of small glosses costs far
+                    // more; text plus a per-document constant tracks the measured cost.
+                    val buckets = List(count) { ArrayList<GlossaryLayoutWork>(work.size / count + 1) }
+                    val weights = LongArray(count)
+                    for (item in work.sortedByDescending { it.sourceLength }) {
+                        val worker = weights.indices.minBy { weights[it] }
+                        buckets[worker].add(item)
+                        weights[worker] += nativeCoreTextSize(item.nodes) + 1024
+                    }
+                    buckets.mapIndexed { worker, bucket ->
+                        val queued = NativeRenderDiagnostics.now()
+                        async(glossaryPreparationDispatcher) {
+                            NativeRenderDiagnostics.queueStarted(id, planId, worker, queued)
+                            val iterator = bucket.iterator()
+                            prepareGlossaryBatch(id, { if (iterator.hasNext()) iterator.next() else null }, layout, planId, worker)
+                        }
+                    }.awaitAll()
+                }
             }
             val firstWork = workByCard.firstOrNull().orEmpty()
             if (planCards.isNotEmpty() && firstWork.isNotEmpty()) {
-                val firstIndex = java.util.concurrent.atomic.AtomicInteger()
-                val firstDocuments = NativeRenderDiagnostics.elapsed(id, planId, "plan.first.batch") {
-                    prepareGlossaryBatch(id, { firstWork.getOrNull(firstIndex.getAndIncrement()) }, layout, planId)
+                val firstBatches = NativeRenderDiagnostics.elapsed(id, planId, "plan.first.batch") {
+                    prepareWorkParallel(firstWork)
                 }
-                documents.putAll(firstDocuments)
-                NativeRenderDiagnostics.mark(id, planId, "plan.first.ready", "documents=${firstDocuments.size}")
-                onPartial(planFor(1, nativeCardsFor(0..0)))
+                for (batch in firstBatches) documents.putAll(batch)
+                // Pre-rasterize Card 0's top visible viewport band on workers so UI-thread onDraw
+                // is a pure bitmap blit instead of synchronous software rasterization.
+                val preRasterBudget = (layout.viewportWidth * 1.6f).toInt().coerceIn(800, 1800)
+                val firstVisibleDocs = ArrayList<Pair<NativeGlossaryDocument, Int>>()
+                var budgetLeft = preRasterBudget
+                for (item in firstWork) {
+                    if (budgetLeft <= 0) break
+                    val doc = documents[item.nodes] ?: continue
+                    val slice = minOf(doc.height, budgetLeft)
+                    if (slice > 0) {
+                        firstVisibleDocs.add(doc to slice)
+                        budgetLeft -= slice
+                    }
+                }
+                if (firstVisibleDocs.isNotEmpty()) {
+                    NativeRenderDiagnostics.elapsed(id, planId, "plan.first.preraster") {
+                        coroutineScope {
+                            firstVisibleDocs.map { (doc, slice) ->
+                                async(glossaryPreparationDispatcher) { doc.preRasterize(slice) }
+                            }.awaitAll()
+                        }
+                    }
+                }
+                NativeRenderDiagnostics.mark(id, planId, "plan.first.ready", "documents=${documents.size}")
+                val partialPlan = planFor(1, nativeCardsFor(0..0))
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                    onPartial(partialPlan)
+                }
                 /* Let the first card reach the screen before saturating the workers again: the
                    remaining batches otherwise compete with the render thread and stretch the
                    frame that shows that card. */
                 if (workByCard.drop(1).sumOf { it.size } >= 8 && firstFrame.count > 0)
                     firstFrame.await(150, java.util.concurrent.TimeUnit.MILLISECONDS)
             }
-            val remaining = workByCard.drop(1).flatten().sortedByDescending { it.sourceLength }
-            val next = java.util.concurrent.atomic.AtomicInteger()
-            val nextWork = { remaining.getOrNull(next.getAndIncrement()) }
+            val remaining = workByCard.drop(1).flatten()
             val batches = if (remaining.isEmpty()) emptyList() else
                 NativeRenderDiagnostics.elapsed(id, planId, "plan.batches.await") {
-                    if (remaining.size > 1) coroutineScope {
-                        val count = minOf(glossaryWorkerCount, remaining.size).coerceAtLeast(1)
-                        // Balance text, not DOM size. A markup-heavy gloss has a large sourceWeight
-                        // with almost no text (124 utf16), while a bucket of small glosses costs far
-                        // more; text plus a per-document constant tracks the measured cost.
-                        val buckets = List(count) { ArrayList<GlossaryLayoutWork>(remaining.size / count + 1) }
-                        val weights = LongArray(count)
-                        for (item in remaining) {
-                            val worker = weights.indices.minBy { weights[it] }
-                            buckets[worker].add(item)
-                            weights[worker] += nativeCoreTextSize(item.nodes) + 1024
-                        }
-                        buckets.mapIndexed { worker, bucket ->
-                            val queued = NativeRenderDiagnostics.now()
-                            async(glossaryPreparationDispatcher) {
-                                NativeRenderDiagnostics.queueStarted(id, planId, worker, queued)
-                                val iterator = bucket.iterator()
-                                prepareGlossaryBatch(id, { if (iterator.hasNext()) iterator.next() else null }, layout, planId, worker)
-                            }
-                        }.awaitAll()
-                    } else listOf(prepareGlossaryBatch(id, nextWork, layout, planId))
+                    prepareWorkParallel(remaining)
                 }
             NativeRenderDiagnostics.section(id, planId, "plan.documents.merge") {
                 for (batch in batches) documents.putAll(batch)
@@ -337,7 +387,7 @@ private class BuiltCard(
 /** One card's presentation and native pieces; independent of every other card. */
 private fun buildCard(card: TermCard, cssMap: Map<String, ParsedCss>,
     layout: NativeGlossaryLayoutContext, profile: AnkiProfile,
-    cardTheme: NativeCardTheme, cardOptions: NativeCardOptions,
+    cardCss: ParsedCss, chromeStyle: NativeChromeStyle, cardOptions: NativeCardOptions,
     resolveTitle: (String) -> String): BuiltCard {
     val customOpen = customOpenDictionaryNames(card, profile)
     val groups = ArrayList<GlossaryPresentation>(card.dictGroups.size)
@@ -360,5 +410,5 @@ private fun buildCard(card: TermCard, cssMap: Map<String, ParsedCss>,
         groups.add(GlossaryPresentation(css, width, expanded, definitionTags))
     }
     val shown = TermCardPresentation(customOpen, groups)
-    return BuiltCard(shown, groups, nativeCardPieces(card, shown, layout, cardTheme, cardOptions, resolveTitle))
+    return BuiltCard(shown, groups, nativeCardPieces(card, shown, layout, cardCss, chromeStyle, cardOptions, resolveTitle))
 }

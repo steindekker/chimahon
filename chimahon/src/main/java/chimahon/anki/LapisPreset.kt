@@ -2,7 +2,6 @@ package chimahon.anki
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import org.json.JSONObject
 
 object LapisPreset {
     const val MODEL_NAME = "Lapis"
@@ -40,7 +39,7 @@ object LapisPreset {
         "ExpressionReading" to "{${Marker.READING}}",
         "ExpressionAudio" to "{${Marker.AUDIO}}",
         "SelectionText" to "{${Marker.POPUP_SELECTION_TEXT}}",
-        "MainDefinition" to "{${Marker.SELECTED_GLOSSARY}}",
+        "MainDefinition" to "{${Marker.SELECTED_GLOSSARY_FIRST_FALLBACK}}",
         "Sentence" to "{${Marker.SENTENCE_BOLD}}",
         "SentenceFurigana" to "{${Marker.SENTENCE_FURIGANA}}",
         "SentenceAudio" to "{${Marker.SENTENCE_AUDIO}}",
@@ -84,19 +83,4 @@ object LapisPreset {
         return defaultFieldMap.filterKeys { it in available }
     }
 
-    fun defaultFieldMapJsonFor(modelFields: List<String>): String =
-        JSONObject(defaultFieldMapFor(modelFields)).toString()
-
-    fun applyDefaults(
-        modelName: String,
-        modelFields: List<String>,
-        currentFieldMapJson: String,
-    ): String {
-        if (!isLapisLikeModel(modelName, modelFields)) return currentFieldMapJson
-        if (isBlankFieldMap(currentFieldMapJson)) return defaultFieldMapJsonFor(modelFields)
-
-        val current = AnkiCardCreator.parseFieldMap(currentFieldMapJson)
-        val merged = defaultFieldMapFor(modelFields) + current
-        return JSONObject(merged).toString()
-    }
 }

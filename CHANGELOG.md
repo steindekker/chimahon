@@ -4,6 +4,58 @@ All notable changes to Chimahon are documented here.
 
 The format follows a Keep a Changelog style and uses Semantic Versioning.
 
+## [v2.5.8]
+
+### Changed
+
+- `{selected-glossary}` now falls back to all definitions when no dictionary was selected; new `{selected-glossary-first-fallback}` marker keeps the old first-definition fallback
+- Lapis template's main definition now uses the selected dictionary, or the first dictionary when none is selected
+
+### Fixed
+
+- Dictionary entries not honoring CSS that hides ruby text or other text, zero font sizes, and some Yomitan selectors
+- Your dictionary order not being respected in results after updating a dictionary, and expanded cards losing their state when navigating between results
+- Apps offering text-selection actions (e.g. Translate) not appearing in the long-press sentence selection panel
+- Dictionary popup and Dictionary tab showing no results on e-readers with e-ink mode enabled (and with custom CSS containing universal `::before`/`::after` rules)
+- Anki cards exporting only the selected dictionary's definitions in fields like `{glossary}` after selecting a dictionary in the popup
+- Opening an existing card in Anki from screen lookup doing nothing
+- Swiping the dictionary popup to dismiss it often scrolling the contents instead
+
+## [v2.5.7]
+
+### Added
+
+- Expanded custom CSS support in the dictionary renderer (theme variables, custom popup corners, hiding or styling headers, tabs, and action buttons, inline SVG graphics, and CSS-filtered dictionary icons)
+- Press/hold visual and haptic feedback on dictionary headers, links, navigation buttons, and popup controls
+
+### Changed
+
+- Unified the Dictionary tab with the reader popup so lookups, styling, and font size behave consistently
+- Updated hoshidicts to the latest version, bringing faster dictionary lookups and reduced storage size (existing dictionaries migrate automatically; reimporting frequency and pitch dictionaries saves additional space)
+- Swapped dictionary header action buttons so the Anki button is on the left and audio is on the far right, matching Yomitan
+- Renamed "Local OCR" / "On-device OCR (Lens)" labels in OCR settings and reader source selector to "Chrome AI"
+
+### Removed
+
+- Removed the legacy WebView dictionary renderer and its setting toggle; all dictionary popups and tabs now use the native renderer
+
+### Fixed
+
+- Importing `paddle-ocr.zip` via "Import OCR models" failing
+- Pitch accent lines not showing downward drops in the dictionary popup
+- Frequency badges touching without spacing or wrapping mid-badge
+- Flag and icon list markers clipping on the left edge, and headword furigana clipping at the top edge
+- Furigana floating too far above kanji and duplicate arrows appearing on collapsible dictionary sections (e.g. Meikyo)
+- Dictionary icons appearing dark/invisible in dark mode or missing when many icons are shown
+- Dictionary tab crashes and stability issues after results load
+- Novel Anki mining with `{cover}` failing to include the book cover
+- Novel reader bypassing the app lock screen after being killed in the background
+- Novels library top bar showing double the count for imported local novels
+- Search in the Novels library tab not working
+- Manga/webtoon lookup popup covering the matched vertical word instead of moving out of the way
+- Offline manga OCR not working even when OCR files were already downloaded locally
+- Clicking "Select All" in the OCR full-sentence popup causing Android's "Translate" option to disappear
+
 ## [v2.5.6]
 
 ### Added

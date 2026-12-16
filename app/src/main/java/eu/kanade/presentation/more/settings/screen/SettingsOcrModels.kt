@@ -49,7 +49,7 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
         stringResource(MR.strings.model_panel_detection),
     )
     val descriptions = listOf(
-        "Reads text offline when Local OCR is selected.",
+        "Reads text offline when Chrome AI OCR is selected.",
         "Reads text offline when Paddle OCR is selected.",
         "Full-accuracy manga recognizer (98.8 composite / ~140ms per bubble, ~255 MB).",
         "Finds manga panels for panel-by-panel navigation.",
@@ -158,7 +158,7 @@ internal fun getOcrModelsGroup(): Preference.PreferenceGroup {
         title = stringResource(MR.strings.pref_downloaded_models),
         preferenceItems = (rows + Preference.PreferenceItem.TextPreference(
             title = "Import OCR models",
-            subtitle = "Import models.zip for Local OCR from device storage",
+            subtitle = "Import models.zip or paddle-ocr.zip from device storage",
             onClick = { importLauncher.launch(arrayOf("application/zip")) },
         )).toPersistentList(),
     )
