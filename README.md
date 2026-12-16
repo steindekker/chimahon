@@ -24,12 +24,9 @@
   <img src="./.github/readme-images/upscaler-compare.png" alt="Original vs HoshiKanji 2x (Fold 8 NPU) comparison" width="100%" />
 </p>
 
-## 🎴 Hoshi Omakase Mining
+## 🎴 One-Tap Anki Mining (Omakase)
 
-Optional one-tap Japanese mining setup in **More → Settings → Anki → Hoshi Omakase Setup** (stock Chimahon Anki stays untouched until enabled):
-
-- Installs starter Japanese dictionaries, offline word audio, the enrichment pack, and the on-device sentence pitch model.
-- Creates the **Hoshi** Anki note type with pitch-marked sentences, pitch graphs, monolingual + English definitions, example sentences, audio, and manga page screenshots.
+Enable **Hoshi Omakase Setup** in **More → Settings → Anki** to set up Japanese mining automatically—starter dictionaries, offline word audio, pitch accent coloring, example sentences, and a ready-to-use Anki card template. Leave it off to keep stock Chimahon's Anki setup.
 
 <p align="center">
   <img src="./.github/readme-images/hoshi-mining-flow.png" alt="Tap and mine on Fold 8 to resulting Hoshi Anki card" width="100%" />
