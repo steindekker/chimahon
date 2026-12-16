@@ -41,6 +41,6 @@ Enable **Hoshi Omakase Setup** in **More → Settings → Anki** to set up Japan
 
 ## 📥 Download
 
-Get the latest APK from [Releases](https://github.com/steindekker/chimahon/releases/latest) or build with `./gradlew :app:assembleRelease`.
+Get the latest APK from [Releases](https://github.com/steindekker/chimahon-fold8/releases/latest) or build with `./gradlew :app:assembleRelease`.
 
 *GPLv3 · Built on [Chimahon](https://github.com/Chimahon/chimahon), [Komikku](https://github.com/komikku-app/komikku), and [Mihon](https://github.com/mihonapp/mihon).*
