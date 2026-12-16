@@ -48,13 +48,7 @@ fun OnboardingScreen(
         icon = Icons.Outlined.RocketLaunch,
         headingText = stringResource(MR.strings.onboarding_heading),
         subtitleText = stringResource(MR.strings.onboarding_description),
-        acceptText = stringResource(
-            if (isLastStep) {
-                MR.strings.onboarding_action_finish
-            } else {
-                MR.strings.onboarding_action_next
-            },
-        ),
+        acceptText = stringResource(MR.strings.onboarding_action_next),
         canAccept = steps[currentStep].isComplete,
         onAcceptClick = {
             if (isLastStep) {

@@ -8,6 +8,7 @@ import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.domain.base.BasePreferences
 import eu.kanade.presentation.more.onboarding.OnboardingScreen
+import eu.kanade.presentation.more.settings.screen.HoshiOmakaseScreen
 import eu.kanade.presentation.more.settings.screen.SearchableSettings
 import eu.kanade.presentation.more.settings.screen.SettingsDataScreen
 import eu.kanade.presentation.util.Screen
@@ -26,6 +27,11 @@ class OnboardingScreen : Screen() {
         val basePreferences = remember { Injekt.get<BasePreferences>() }
         val shownOnboardingFlow by basePreferences.shownOnboardingFlow().collectAsState()
 
+        val finishOnboardingToOmakase: () -> Unit = {
+            basePreferences.shownOnboardingFlow().set(true)
+            navigator.replace(HoshiOmakaseScreen)
+        }
+
         val finishOnboarding: () -> Unit = {
             basePreferences.shownOnboardingFlow().set(true)
             navigator.pop()
@@ -41,7 +47,7 @@ class OnboardingScreen : Screen() {
         )
 
         OnboardingScreen(
-            onComplete = finishOnboarding,
+            onComplete = finishOnboardingToOmakase,
             onRestoreBackup = {
                 finishOnboarding()
                 SearchableSettings.highlightKey = restoreSettingKey

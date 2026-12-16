@@ -25,9 +25,12 @@ import hoshi.card.setup.downloadVerified
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -50,6 +53,28 @@ import java.util.concurrent.atomic.AtomicBoolean
  * 3. Auto-configures the Hoshi Anki note type and initial mining profile once AnkiDroid permission
  *    is available, without overriding any user-configured decks, models, or mappings.
  */
+internal enum class OmakaseStep {
+    CARD_DATA,
+    DICTIONARIES,
+    ANKI,
+    OFFLINE_AUDIO,
+}
+
+internal sealed interface OmakaseStepState {
+    data object Idle : OmakaseStepState
+    data class Running(val detail: String, val progress: Float? = null) : OmakaseStepState
+    data class Done(val detail: String) : OmakaseStepState
+    data class Skipped(val detail: String) : OmakaseStepState
+    data class Failed(val detail: String) : OmakaseStepState
+}
+
+internal data class OmakaseOptions(
+    val includeCardData: Boolean = true,
+    val includeDictionaries: Boolean = true,
+    val includeAnki: Boolean = true,
+    val includeOfflineAudio: Boolean = true,
+)
+
 internal object HoshiOmakaseSetup {
     private const val TAG = "HoshiOmakaseSetup"
     private const val PREF_OMAKASE_ENABLED = "pref_hoshi_omakase_enabled"
@@ -57,9 +82,12 @@ internal object HoshiOmakaseSetup {
     private const val PREF_ANKI_AUTO_CONFIGURED = "pref_hoshi_omakase_anki_done"
     private const val PREF_DICTS_AUTO_CONFIGURED = "pref_hoshi_omakase_dicts_done"
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     private val fontDownloadRunning = AtomicBoolean(false)
     private val cardDataBootstrapRunning = AtomicBoolean(false)
     private val dictsBootstrapRunning = AtomicBoolean(false)
+    private val audioDbBootstrapRunning = AtomicBoolean(false)
     private val ankiConfigRunning = AtomicBoolean(false)
 
     private val _enabled = MutableStateFlow(false)
@@ -73,6 +101,18 @@ internal object HoshiOmakaseSetup {
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _audioStatusMessage = MutableStateFlow<String?>(null)
+    val audioStatusMessage: StateFlow<String?> = _audioStatusMessage.asStateFlow()
+
+    private val _stepStates = MutableStateFlow<Map<OmakaseStep, OmakaseStepState>>(
+        OmakaseStep.entries.associateWith { OmakaseStepState.Idle },
+    )
+    val stepStates: StateFlow<Map<OmakaseStep, OmakaseStepState>> = _stepStates.asStateFlow()
+
+    private fun updateStep(step: OmakaseStep, state: OmakaseStepState) {
+        _stepStates.update { it + (step to state) }
+    }
 
     private fun syncPrefs(): Boolean {
         val store = Injekt.get<PreferenceStore>()
@@ -90,31 +130,91 @@ internal object HoshiOmakaseSetup {
         _bannerDismissed.value = true
     }
 
-    fun enableAndRun(context: Context, scope: CoroutineScope) {
+    fun retryAnkiConfig(context: Context) {
+        val store = Injekt.get<PreferenceStore>()
+        store.getBoolean(PREF_ANKI_AUTO_CONFIGURED, false).set(false)
+        val appContext = context.applicationContext
+        appScope.launch {
+            updateStep(OmakaseStep.ANKI, OmakaseStepState.Running("Configuring Hoshi note type…"))
+            ensureHoshiAnkiConfig(appContext)
+        }
+    }
+
+    fun enableAndRun(
+        context: Context,
+        options: OmakaseOptions = OmakaseOptions(),
+    ) {
         val store = Injekt.get<PreferenceStore>()
         store.getBoolean(PREF_OMAKASE_ENABLED, false).set(true)
         store.getBoolean(PREF_OMAKASE_BANNER_DISMISSED, false).set(true)
-        store.getBoolean(PREF_ANKI_AUTO_CONFIGURED, false).set(false)
-        store.getBoolean(PREF_DICTS_AUTO_CONFIGURED, false).set(false)
+        if (options.includeAnki) {
+            store.getBoolean(PREF_ANKI_AUTO_CONFIGURED, false).set(false)
+        }
+        if (options.includeDictionaries) {
+            store.getBoolean(PREF_DICTS_AUTO_CONFIGURED, false).set(false)
+        }
         _enabled.value = true
         _bannerDismissed.value = true
 
         val appContext = context.applicationContext
-        scope.launch(Dispatchers.IO) {
+        // Run on app-lifetime scope so leaving the setup screen never cancels setup.
+        appScope.launch {
             if (!_running.compareAndSet(false, true)) return@launch
             try {
-                _statusMessage.value = "Linking Hoshi card data…"
-                ensureHoshiCardData()
-                _statusMessage.value = "Installing starter dictionaries & audio…"
-                ensureCatalogDictionaries(appContext)
-                _statusMessage.value = "Configuring Hoshi Anki note type…"
-                ensureHoshiAnkiConfig(appContext)
+                _statusMessage.value = "Running Hoshi Omakase setup…"
+                updateStep(
+                    OmakaseStep.CARD_DATA,
+                    if (options.includeCardData) OmakaseStepState.Running("Starting…") else OmakaseStepState.Skipped("Skipped"),
+                )
+                updateStep(
+                    OmakaseStep.DICTIONARIES,
+                    if (options.includeDictionaries) OmakaseStepState.Running("Starting…") else OmakaseStepState.Skipped("Skipped"),
+                )
+                updateStep(
+                    OmakaseStep.ANKI,
+                    if (options.includeAnki) OmakaseStepState.Running("Checking Anki…") else OmakaseStepState.Skipped("Skipped"),
+                )
+                updateStep(
+                    OmakaseStep.OFFLINE_AUDIO,
+                    if (options.includeOfflineAudio) OmakaseStepState.Idle else OmakaseStepState.Skipped("Skipped"),
+                )
+
+                var audioAsset: SetupAsset? = null
+                coroutineScope {
+                    if (options.includeCardData) {
+                        launch { ensureHoshiCardData() }
+                    }
+                    if (options.includeDictionaries) {
+                        launch {
+                            audioAsset = ensureCatalogDictionaries(appContext)
+                        }
+                    } else if (options.includeOfflineAudio) {
+                        launch {
+                            val cardData = Injekt.get<HoshiCardData>()
+                            if (cardData.isAvailable) {
+                                audioAsset = runCatching { cardData.fetchSetupManifest().audio }.getOrNull()
+                            }
+                        }
+                    }
+                    if (options.includeAnki) {
+                        launch { ensureHoshiAnkiConfig(appContext) }
+                    }
+                }
+
                 _statusMessage.value = "Hoshi Omakase setup complete"
+                if (options.includeOfflineAudio) {
+                    val asset = audioAsset
+                    if (asset != null) {
+                        launchOfflineAudioBackground(appContext, asset)
+                    } else {
+                        updateStep(OmakaseStep.OFFLINE_AUDIO, OmakaseStepState.Skipped("No offline audio in catalog"))
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Hoshi Omakase setup failed", e)
-                _statusMessage.value = "Setup finished with warnings (check AnkiDroid permissions or network)"
+                _statusMessage.value = "Setup finished with warnings"
             } finally {
                 _running.value = false
             }
@@ -199,13 +299,43 @@ internal object HoshiOmakaseSetup {
 
     private suspend fun ensureHoshiCardData() {
         if (!cardDataBootstrapRunning.compareAndSet(false, true)) return
+        val cardData = Injekt.get<HoshiCardData>()
+        val progressJob = appScope.launch {
+            cardData.installState.collect { state ->
+                if (state is chimahon.hoshi.HoshiCardInstallState.Running) {
+                    val msg = when (state.step) {
+                        null -> "Reading catalog…"
+                        hoshi.card.setup.HoshiCardInstallStep.SentenceAccent,
+                        hoshi.card.setup.HoshiCardInstallStep.SentenceDictionary,
+                        -> "Downloading sentence pitch model (${state.percent}%)…"
+                        hoshi.card.setup.HoshiCardInstallStep.Pack ->
+                            "Downloading enrichment pack (${state.percent}%)…"
+                    }
+                    _statusMessage.value = msg
+                    updateStep(
+                        OmakaseStep.CARD_DATA,
+                        OmakaseStepState.Running(msg, state.percent.coerceIn(0, 100) / 100f),
+                    )
+                }
+            }
+        }
         try {
-            Injekt.get<HoshiCardData>().ensureAvailable()
+            updateStep(OmakaseStep.CARD_DATA, OmakaseStepState.Running("Checking enrichment pack & pitch model…"))
+            cardData.ensureAvailable()
+            if (cardData.packInfo.value != null && cardData.sentenceModelInstalled.value) {
+                updateStep(OmakaseStep.CARD_DATA, OmakaseStepState.Done("Enrichment pack & pitch model ready"))
+            } else if (!cardData.isAvailable) {
+                updateStep(OmakaseStep.CARD_DATA, OmakaseStepState.Skipped("No setup server configured"))
+            } else {
+                updateStep(OmakaseStep.CARD_DATA, OmakaseStepState.Failed("Could not download card data"))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Auto-setup of Hoshi card data failed", e)
+            updateStep(OmakaseStep.CARD_DATA, OmakaseStepState.Failed(e.message ?: "Download failed"))
         } finally {
+            progressJob.cancel()
             cardDataBootstrapRunning.set(false)
         }
     }
@@ -215,16 +345,16 @@ internal object HoshiOmakaseSetup {
      * setup catalog (`setup.json`). Never overrides existing user-installed dictionaries or audio
      * sources.
      */
-    private suspend fun ensureCatalogDictionaries(context: Context) {
+    private suspend fun ensureCatalogDictionaries(context: Context): SetupAsset? {
         val preferenceStore = Injekt.get<PreferenceStore>()
         val donePref = preferenceStore.getBoolean(PREF_DICTS_AUTO_CONFIGURED, false)
-        if (donePref.get()) return
+        if (donePref.get()) return null
         val cardData = Injekt.get<HoshiCardData>()
-        if (!cardData.isAvailable) return
-        if (!dictsBootstrapRunning.compareAndSet(false, true)) return
-        try {
-            if (donePref.get()) return
-            val externalFiles = context.getExternalFilesDir(null) ?: return
+        if (!cardData.isAvailable) return null
+        if (!dictsBootstrapRunning.compareAndSet(false, true)) return null
+        return try {
+            if (donePref.get()) return null
+            val externalFiles = context.getExternalFilesDir(null) ?: return null
             val dictionariesDir = File(externalFiles, "dictionaries")
             val existingNames = scanDictionaryNames(dictionariesDir).toSet()
             val manifest = cardData.fetchSetupManifest()
@@ -232,18 +362,15 @@ internal object HoshiOmakaseSetup {
             manifest.audioServer?.let { server ->
                 ensureCatalogAudioServer(server)
             }
-            manifest.audio?.let { audioAsset ->
-                ensureOfflineAudioDb(context, cardData, URL(cardData.catalogUrl), audioAsset)
-            }
 
             if (manifest.dictionaries.isEmpty()) {
                 donePref.set(true)
-                return
+                return manifest.audio
             }
 
             if (!dictionariesDir.exists() && !dictionariesDir.mkdirs()) {
                 Log.w(TAG, "Could not create dictionaries directory: ${dictionariesDir.absolutePath}")
-                return
+                return manifest.audio
             }
 
             val baseUrl = URL(cardData.catalogUrl)
@@ -251,9 +378,24 @@ internal object HoshiOmakaseSetup {
             var allSucceeded = true
             var importedKanji = false
 
-            for (asset in manifest.dictionaries) {
-                if (asset.isInstalled(existingNames)) continue
-                val imported = importCatalogDictionary(context, cardData, baseUrl, workDir, dictionariesDir, asset)
+            val pending = manifest.dictionaries.filterNot { it.isInstalled(existingNames) }
+            if (pending.isEmpty()) {
+                updateStep(
+                    OmakaseStep.DICTIONARIES,
+                    OmakaseStepState.Done("All ${manifest.dictionaries.size} starter dictionaries ready"),
+                )
+            }
+            for ((index, asset) in pending.withIndex()) {
+                val label = asset.title.ifBlank { asset.file }
+                val stepPrefix = "${index + 1}/${pending.size}: $label"
+                _statusMessage.value = "Downloading $stepPrefix…"
+                updateStep(
+                    OmakaseStep.DICTIONARIES,
+                    OmakaseStepState.Running("Downloading $stepPrefix…", index.toFloat() / pending.size.coerceAtLeast(1)),
+                )
+                val imported = importCatalogDictionary(
+                    context, cardData, baseUrl, workDir, dictionariesDir, asset, stepPrefix, index, pending.size,
+                )
                 if (imported == null) {
                     allSucceeded = false
                 } else if (imported.kanjiCount > 0) {
@@ -268,14 +410,40 @@ internal object HoshiOmakaseSetup {
             if (allSucceeded) {
                 workDir.deleteRecursively()
                 donePref.set(true)
+                updateStep(
+                    OmakaseStep.DICTIONARIES,
+                    OmakaseStepState.Done("${manifest.dictionaries.size} starter dictionaries installed"),
+                )
                 Log.i(TAG, "Default catalog dictionaries bootstrap complete (${manifest.dictionaries.size} items)")
+            } else {
+                updateStep(OmakaseStep.DICTIONARIES, OmakaseStepState.Failed("Some dictionaries failed to import"))
             }
+            manifest.audio
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Auto-setup of catalog dictionaries failed (will retry on next foreground)", e)
+            updateStep(OmakaseStep.DICTIONARIES, OmakaseStepState.Failed(e.message ?: "Download failed"))
+            null
         } finally {
             dictsBootstrapRunning.set(false)
+        }
+    }
+
+    private fun launchOfflineAudioBackground(context: Context, asset: SetupAsset) {
+        if (!audioDbBootstrapRunning.compareAndSet(false, true)) return
+        val cardData = Injekt.get<HoshiCardData>()
+        if (!cardData.isAvailable) {
+            audioDbBootstrapRunning.set(false)
+            return
+        }
+        val appContext = context.applicationContext
+        appScope.launch {
+            try {
+                ensureOfflineAudioDb(appContext, cardData, URL(cardData.catalogUrl), asset)
+            } finally {
+                audioDbBootstrapRunning.set(false)
+            }
         }
     }
 
@@ -286,6 +454,9 @@ internal object HoshiOmakaseSetup {
         workDir: File,
         dictionariesDir: File,
         asset: SetupAsset,
+        stepPrefix: String = asset.title.ifBlank { asset.file },
+        index: Int = 0,
+        total: Int = 1,
     ): chimahon.ImportResult? {
         val zipFile = File(workDir, asset.file)
         val tempImportDir = File(workDir, "import_${asset.id.ifBlank { asset.file }}_${System.currentTimeMillis()}")
@@ -298,8 +469,14 @@ internal object HoshiOmakaseSetup {
                 size = asset.size,
                 expectedSha = asset.sha256,
                 openConnection = cardData::openSetupConnection,
-                onProgress = {},
+                onProgress = { pct ->
+                    val overall = (index + pct / 100f) / total.coerceAtLeast(1)
+                    _statusMessage.value = "Downloading $stepPrefix ($pct%)…"
+                    updateStep(OmakaseStep.DICTIONARIES, OmakaseStepState.Running("Downloading $stepPrefix ($pct%)…", overall))
+                },
             )
+            _statusMessage.value = "Importing $stepPrefix…"
+            updateStep(OmakaseStep.DICTIONARIES, OmakaseStepState.Running("Importing $stepPrefix…"))
             tempImportDir.mkdirs()
             val result = HoshiDicts.importDictionary(
                 zipPath = zipFile.absolutePath,
@@ -371,19 +548,27 @@ internal object HoshiOmakaseSetup {
     ) {
         try {
             // Silent disk-space nicety: if a sibling app already shares an offline audio DB, reuse it.
-            if (HoshiSharedDataClient(context).audioUri() != null) return
+            if (HoshiSharedDataClient(context).audioUri() != null) {
+                updateStep(OmakaseStep.OFFLINE_AUDIO, OmakaseStepState.Done("Offline word audio ready"))
+                return
+            }
             val prefs = Injekt.get<DictionaryPreferences>()
-            if (prefs.wordAudioLocalUri().get().isNotBlank()) return
+            if (prefs.wordAudioLocalUri().get().isNotBlank()) {
+                updateStep(OmakaseStep.OFFLINE_AUDIO, OmakaseStepState.Done("Offline word audio ready"))
+                return
+            }
             val existingPath = prefs.wordAudioLocalPath().get()
             if (existingPath.isNotBlank() && File(existingPath).isFile && File(existingPath).length() > 0L) {
                 prefs.wordAudioLocalEnabled().set(true)
                 prefs.wordAudioEnabled().set(true)
+                updateStep(OmakaseStep.OFFLINE_AUDIO, OmakaseStepState.Done("Offline word audio ready"))
                 return
             }
             val audioDir = File(context.filesDir, "audio").apply { mkdirs() }
             val target = File(audioDir, "android.db")
             if (!target.isFile || target.length() != asset.size) {
-                _statusMessage.value = "Downloading offline word audio…"
+                _audioStatusMessage.value = "Downloading offline word audio in background…"
+                updateStep(OmakaseStep.OFFLINE_AUDIO, OmakaseStepState.Running("Downloading in background…", 0f))
                 downloadVerified(
                     url = URL(baseUrl, asset.file),
                     dest = target,
@@ -392,17 +577,25 @@ internal object HoshiOmakaseSetup {
                     expectedSha = asset.sha256,
                     openConnection = cardData::openSetupConnection,
                     onProgress = { pct ->
-                        _statusMessage.value = "Downloading offline word audio ($pct%)…"
+                        _audioStatusMessage.value = "Downloading offline word audio in background ($pct%)…"
+                        updateStep(
+                            OmakaseStep.OFFLINE_AUDIO,
+                            OmakaseStepState.Running("Downloading in background ($pct%)…", pct / 100f),
+                        )
                     },
                 )
             }
             prefs.wordAudioLocalPath().set(target.absolutePath)
             prefs.wordAudioLocalEnabled().set(true)
             prefs.wordAudioEnabled().set(true)
+            _audioStatusMessage.value = null
+            updateStep(OmakaseStep.OFFLINE_AUDIO, OmakaseStepState.Done("Offline word audio installed"))
             Log.i(TAG, "Installed standalone offline word audio DB: ${target.absolutePath}")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            _audioStatusMessage.value = null
+            updateStep(OmakaseStep.OFFLINE_AUDIO, OmakaseStepState.Failed("Offline download failed (online audio active)"))
             Log.w(TAG, "Offline word audio DB download failed (online fallback remains active)", e)
         }
     }
@@ -438,11 +631,15 @@ internal object HoshiOmakaseSetup {
             if (donePref.get()) return
             val bridge = AnkiBridgeFactory.create(context)
             if (!bridge.isAvailable() || !bridge.hasPermission()) {
+                updateStep(OmakaseStep.ANKI, OmakaseStepState.Skipped("Grant AnkiDroid permission to auto-configure"))
                 // Leave donePref false so we auto-configure as soon as AnkiDroid or AnkiConnect is ready.
                 return
             }
             val modelName = bridge.ensureHoshiModelName()
-            if (modelName.isBlank()) return
+            if (modelName.isBlank()) {
+                updateStep(OmakaseStep.ANKI, OmakaseStepState.Failed("Could not create Hoshi note type"))
+                return
+            }
 
             val dictPrefs = Injekt.get<DictionaryPreferences>()
             val profileStore = dictPrefs.profileStore
@@ -483,9 +680,11 @@ internal object HoshiOmakaseSetup {
                 Log.i(TAG, "Auto-configured Hoshi Anki profile (deck=$deck, model=$nextModel)")
             }
             donePref.set(true)
+            updateStep(OmakaseStep.ANKI, OmakaseStepState.Done("Hoshi note type configured"))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            updateStep(OmakaseStep.ANKI, OmakaseStepState.Failed(e.message ?: "Anki setup failed"))
             Log.w(TAG, "Auto-configuration of Hoshi Anki note type failed", e)
         } finally {
             ankiConfigRunning.set(false)

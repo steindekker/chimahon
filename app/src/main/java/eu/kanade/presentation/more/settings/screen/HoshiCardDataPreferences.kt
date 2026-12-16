@@ -1,21 +1,12 @@
 package eu.kanade.presentation.more.settings.screen
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
+import cafe.adriel.voyager.navigator.LocalNavigator
+import cafe.adriel.voyager.navigator.currentOrThrow
 import chimahon.hoshi.HoshiCardData
 import chimahon.hoshi.HoshiCardInstallState
 import eu.kanade.presentation.more.settings.Preference
@@ -28,79 +19,32 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
 @Composable
-internal fun HoshiOmakaseDialog(
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Hoshi Omakase Setup") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Set up a complete Japanese Anki mining workflow in one tap. Enabling this will:",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    text = "• Install starter Japanese dictionaries & offline word audio\n" +
-                        "• Download the Hoshi enrichment pack & on-device sentence pitch model\n" +
-                        "• Create the Hoshi note type in AnkiDroid and configure your default mining profile (existing decks/mappings are never overwritten)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text("Enable Omakase")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-    )
-}
-
-@Composable
 internal fun hoshiOmakaseGroup(): Preference.PreferenceGroup {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val navigator = LocalNavigator.currentOrThrow
     val enabled by HoshiOmakaseSetup.enabled.collectAsState()
     val running by HoshiOmakaseSetup.running.collectAsState()
     val statusMessage by HoshiOmakaseSetup.statusMessage.collectAsState()
-    var showDialog by remember { mutableStateOf(false) }
+    val audioStatusMessage by HoshiOmakaseSetup.audioStatusMessage.collectAsState()
 
     LaunchedEffect(Unit) {
         HoshiOmakaseSetup.isEnabled()
     }
 
-    if (showDialog) {
-        HoshiOmakaseDialog(
-            onDismiss = { showDialog = false },
-            onConfirm = {
-                showDialog = false
-                HoshiOmakaseSetup.enableAndRun(context, scope)
-            },
-        )
-    }
-
-    val subtitle = when {
+    val mainStatus = when {
         running -> statusMessage ?: "Setting up Hoshi Omakase…"
         statusMessage != null -> statusMessage!!
-        enabled -> "Enabled — tap to re-run or sync starter dictionaries, Hoshi data, and Anki note type"
-        else -> "Optional one-tap Japanese mining setup (dictionaries, pitch/enrichment pack, and Hoshi note type). Tap to preview."
+        enabled -> "Enabled — tap to open setup & view status"
+        else -> "One-tap Japanese mining setup with starter dictionaries, pitch accent, offline audio, and the Hoshi Anki card."
     }
+    val subtitle = listOfNotNull(mainStatus, audioStatusMessage).joinToString("\n")
 
     return Preference.PreferenceGroup(
         title = "Hoshi Omakase Setup",
         preferenceItems = persistentListOf(
             Preference.PreferenceItem.TextPreference(
-                title = if (enabled) "Re-run Hoshi Omakase setup" else "Set up Hoshi Omakase",
+                title = if (enabled) "Open Hoshi Omakase setup" else "Set up Hoshi Omakase",
                 subtitle = subtitle,
-                enabled = !running,
-                onClick = { showDialog = true },
+                onClick = { navigator.push(HoshiOmakaseScreen) },
             ),
         ),
     )
