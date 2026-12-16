@@ -14,7 +14,11 @@
 
 ## ⚡ On-Device Image Upscaler
 
-**HoshiKanji 2x** runs on the Fold 8 Hexagon NPU (~326 ms/page) to remove JPEG artifacts and restore crisp kanji, furigana, halftones, and linework while staying faithful to the original scan. Enabled by default; color pages auto-route to Real-ESRGAN.
+**HoshiKanji 2x (v5.1 Pro)** is a custom-trained **18.6M fused WaveRep-PLK** model compiled for the Fold 8 Hexagon NPU (`QNN v81`). Enabled by default, it removes JPEG artifacts and restores native-digital kanji, furigana, and halftones while staying faithful to the original scan:
+
+- **~326 ms/page** on Fold 8 Hexagon NPU (zero cloud latency, 100% on-device)
+- **Custom-trained (36k steps)** for Japanese manga kanji, tiny furigana, and clean screentones
+- **1.26% bubble halo** — speckle-free speech bubbles and crisp ink lines; color pages auto-route to Real-ESRGAN Anime v3
 
 <p align="center">
   <img src="./.github/readme-images/upscaler-compare.png" alt="Original vs HoshiKanji 2x (Fold 8 NPU) comparison" width="100%" />
