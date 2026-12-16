@@ -1333,7 +1333,7 @@ class ReaderActivity : BaseActivity() {
         val label = when (next) {
             UpscalerModel.OFF -> stringResource(MR.strings.pref_image_upscaler_off)
             UpscalerModel.HOSHI_RESUNET_2X -> if (HostAcceleratorClient.isX86Environment()) {
-                "Hoshi Kanji v5.1 Pro 2x (Host GPU)"
+                "HoshiKanji 2x (Host GPU)"
             } else {
                 stringResource(MR.strings.pref_image_upscaler_hoshi_resunet)
             }

@@ -137,7 +137,7 @@ class ReaderPreferences(
 
     fun readerStartupDelay() = preferenceStore.getBoolean("reader_startup_delay", false)
 
-    fun imageUpscalerModel() = preferenceStore.getEnum("reader_image_upscaler_model", UpscalerModel.OFF)
+    fun imageUpscalerModel() = preferenceStore.getEnum("reader_image_upscaler_model", UpscalerModel.HOSHI_RESUNET_2X)
     // Chimahon <--
 
     // endregion

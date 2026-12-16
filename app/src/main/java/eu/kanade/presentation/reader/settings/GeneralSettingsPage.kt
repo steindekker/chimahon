@@ -43,13 +43,7 @@ private val flashColors = listOf(
 private val upscalerModels = listOf(
     MR.strings.pref_image_upscaler_off to UpscalerModel.OFF,
     MR.strings.pref_image_upscaler_hoshi_resunet to UpscalerModel.HOSHI_RESUNET_2X,
-    MR.strings.pref_image_upscaler_mangajanai to UpscalerModel.MANGAJANAI_1200P_2X,
     MR.strings.pref_image_upscaler_illustrationjanai to UpscalerModel.ILLUSTRATIONJANAI_V3_2X,
-    MR.strings.pref_image_upscaler_mangajanai_span96 to UpscalerModel.MANGAJANAI_SPAN96_2X,
-    MR.strings.pref_image_upscaler_mangajanai_span48 to UpscalerModel.MANGAJANAI_SPAN48_2X,
-    MR.strings.pref_image_upscaler_animejanai to UpscalerModel.ANIMEJANAI_V3_SHARP_2X,
-    MR.strings.pref_image_upscaler_realcugan to UpscalerModel.REALCUGAN_PRO_2X,
-    MR.strings.pref_image_upscaler_realesrgan to UpscalerModel.REALESRGAN_ANIME_2X,
 )
 
 @Composable
@@ -105,7 +99,7 @@ internal fun GeneralPage(screenModel: ReaderSettingsScreenModel) {
         }
         visibleModels.map { (labelRes, model) ->
             val label = if ((isDesktopHost || hostCaps?.upscale == true) && model == UpscalerModel.HOSHI_RESUNET_2X) {
-                "Hoshi Kanji v5.1 Pro 2x (Host GPU)"
+                "HoshiKanji 2x (Host GPU)"
             } else {
                 stringResource(labelRes)
             }

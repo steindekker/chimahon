@@ -154,17 +154,11 @@ object SettingsReaderScreen : SearchableSettings {
         val allUpscalerEntries = linkedMapOf(
             UpscalerModel.OFF to stringResource(MR.strings.pref_image_upscaler_off),
             UpscalerModel.HOSHI_RESUNET_2X to if (isDesktopHost || hostCaps?.upscale == true) {
-                "Hoshi Kanji v5.1 Pro 2x (Host GPU)"
+                "HoshiKanji 2x (Host GPU)"
             } else {
                 stringResource(MR.strings.pref_image_upscaler_hoshi_resunet)
             },
-            UpscalerModel.MANGAJANAI_1200P_2X to stringResource(MR.strings.pref_image_upscaler_mangajanai),
             UpscalerModel.ILLUSTRATIONJANAI_V3_2X to stringResource(MR.strings.pref_image_upscaler_illustrationjanai),
-            UpscalerModel.MANGAJANAI_SPAN96_2X to stringResource(MR.strings.pref_image_upscaler_mangajanai_span96),
-            UpscalerModel.MANGAJANAI_SPAN48_2X to stringResource(MR.strings.pref_image_upscaler_mangajanai_span48),
-            UpscalerModel.ANIMEJANAI_V3_SHARP_2X to stringResource(MR.strings.pref_image_upscaler_animejanai),
-            UpscalerModel.REALCUGAN_PRO_2X to stringResource(MR.strings.pref_image_upscaler_realcugan),
-            UpscalerModel.REALESRGAN_ANIME_2X to stringResource(MR.strings.pref_image_upscaler_realesrgan),
         )
         val upscalerEntries = if (hostHoshiOnly) {
             allUpscalerEntries.filterKeys {
