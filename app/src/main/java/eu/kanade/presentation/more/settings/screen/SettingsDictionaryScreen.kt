@@ -2425,14 +2425,16 @@ object SettingsDictionaryScreen : SearchableSettings {
                     }
                     // Always ensure Lapis exists in AnkiDroid so it's in the dropdown
                     bridge.ensureLapisModelName()
-                    // The Hoshi note type (shared with Hoshi Reader) is offered the same way.
-                    try {
-                        bridge.ensureHoshiModelName()
-                    } catch (e: Exception) {
-                        Log.w("AnkiSettings", "Failed to ensure the Hoshi note type", e)
+                    // Only ensure the Hoshi note type when Omakase is enabled or Hoshi is explicitly selected
+                    if (eu.kanade.tachiyomi.hoshi.HoshiOmakaseSetup.isEnabled() || HoshiPreset.isHoshiModel(selectedModel)) {
+                        try {
+                            bridge.ensureHoshiModelName()
+                        } catch (e: Exception) {
+                            Log.w("AnkiSettings", "Failed to ensure the Hoshi note type", e)
+                        }
                     }
                     val ensuredModel = if (selectedModel.isBlank()) {
-                        HoshiPreset.MODEL_NAME
+                        LapisPreset.MODEL_NAME
                     } else {
                         selectedModel
                     }

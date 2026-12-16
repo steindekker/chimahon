@@ -12,6 +12,7 @@ import chimahon.dictionary.DictionaryCommitter
 import chimahon.dictionary.detectedTypes
 import chimahon.dictionary.scanDictionaryNames
 import chimahon.hoshi.HoshiCardData
+import chimahon.hoshi.HoshiSharedDataClient
 import chimahon.novel.data.FontManager
 import com.yubyf.truetypeparser.TTFFile
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -24,6 +25,9 @@ import hoshi.card.setup.downloadVerified
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -48,6 +52,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal object HoshiOmakaseSetup {
     private const val TAG = "HoshiOmakaseSetup"
+    private const val PREF_OMAKASE_ENABLED = "pref_hoshi_omakase_enabled"
+    private const val PREF_OMAKASE_BANNER_DISMISSED = "pref_hoshi_omakase_banner_dismissed"
     private const val PREF_ANKI_AUTO_CONFIGURED = "pref_hoshi_omakase_anki_done"
     private const val PREF_DICTS_AUTO_CONFIGURED = "pref_hoshi_omakase_dicts_done"
 
@@ -56,9 +62,69 @@ internal object HoshiOmakaseSetup {
     private val dictsBootstrapRunning = AtomicBoolean(false)
     private val ankiConfigRunning = AtomicBoolean(false)
 
+    private val _enabled = MutableStateFlow(false)
+    val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
+
+    private val _bannerDismissed = MutableStateFlow(false)
+    val bannerDismissed: StateFlow<Boolean> = _bannerDismissed.asStateFlow()
+
+    private val _running = MutableStateFlow(false)
+    val running: StateFlow<Boolean> = _running.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private fun syncPrefs(): Boolean {
+        val store = Injekt.get<PreferenceStore>()
+        val isEnabled = store.getBoolean(PREF_OMAKASE_ENABLED, false).get()
+        val isDismissed = store.getBoolean(PREF_OMAKASE_BANNER_DISMISSED, false).get()
+        _enabled.value = isEnabled
+        _bannerDismissed.value = isDismissed
+        return isEnabled
+    }
+
+    fun isEnabled(): Boolean = syncPrefs()
+
+    fun dismissBanner() {
+        Injekt.get<PreferenceStore>().getBoolean(PREF_OMAKASE_BANNER_DISMISSED, false).set(true)
+        _bannerDismissed.value = true
+    }
+
+    fun enableAndRun(context: Context, scope: CoroutineScope) {
+        val store = Injekt.get<PreferenceStore>()
+        store.getBoolean(PREF_OMAKASE_ENABLED, false).set(true)
+        store.getBoolean(PREF_OMAKASE_BANNER_DISMISSED, false).set(true)
+        store.getBoolean(PREF_ANKI_AUTO_CONFIGURED, false).set(false)
+        store.getBoolean(PREF_DICTS_AUTO_CONFIGURED, false).set(false)
+        _enabled.value = true
+        _bannerDismissed.value = true
+
+        val appContext = context.applicationContext
+        scope.launch(Dispatchers.IO) {
+            if (!_running.compareAndSet(false, true)) return@launch
+            try {
+                _statusMessage.value = "Linking Hoshi card data…"
+                ensureHoshiCardData()
+                _statusMessage.value = "Installing starter dictionaries & audio…"
+                ensureCatalogDictionaries(appContext)
+                _statusMessage.value = "Configuring Hoshi Anki note type…"
+                ensureHoshiAnkiConfig(appContext)
+                _statusMessage.value = "Hoshi Omakase setup complete"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Hoshi Omakase setup failed", e)
+                _statusMessage.value = "Setup finished with warnings (check AnkiDroid permissions or network)"
+            } finally {
+                _running.value = false
+            }
+        }
+    }
+
     fun runOnAppCreate(context: Context, scope: CoroutineScope) {
         val appContext = context.applicationContext
         scope.launch(Dispatchers.IO) { ensureJapaneseSubtitleFont(appContext) }
+        if (!syncPrefs()) return
         scope.launch(Dispatchers.IO) { ensureHoshiCardData() }
         scope.launch(Dispatchers.IO) { ensureCatalogDictionaries(appContext) }
         scope.launch(Dispatchers.IO) { ensureHoshiAnkiConfig(appContext) }
@@ -67,17 +133,25 @@ internal object HoshiOmakaseSetup {
     fun runOnAppForeground(context: Context, scope: CoroutineScope) {
         val appContext = context.applicationContext
         scope.launch(Dispatchers.IO) {
-            // Re-probe Hoshi Reader whenever Chimahon comes to the foreground so newly installed
-            // or updated shared data is picked up immediately without restarting.
-            try {
-                Injekt.get<HoshiCardData>().refreshSharedBlocking()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to refresh shared Hoshi card data", e)
+            val omakaseEnabled = syncPrefs()
+            val activeUsesHoshi = runCatching {
+                HoshiPreset.isHoshiModel(Injekt.get<DictionaryPreferences>().profileStore.getActiveProfile().ankiModel)
+            }.getOrDefault(false)
+            if (omakaseEnabled || activeUsesHoshi) {
+                // Re-probe Hoshi Reader whenever Chimahon comes to the foreground so newly installed
+                // or updated shared data is picked up immediately without restarting.
+                try {
+                    Injekt.get<HoshiCardData>().refreshSharedBlocking()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to refresh shared Hoshi card data", e)
+                }
             }
-            ensureCatalogDictionaries(appContext)
-            ensureHoshiAnkiConfig(appContext)
+            if (omakaseEnabled) {
+                ensureCatalogDictionaries(appContext)
+                ensureHoshiAnkiConfig(appContext)
+            }
             if (!FontManager.hasDefaultJpSubtitleFont(appContext)) {
                 ensureJapaneseSubtitleFont(appContext)
             }
@@ -157,6 +231,9 @@ internal object HoshiOmakaseSetup {
 
             manifest.audioServer?.let { server ->
                 ensureCatalogAudioServer(server)
+            }
+            manifest.audio?.let { audioAsset ->
+                ensureOfflineAudioDb(context, cardData, URL(cardData.catalogUrl), audioAsset)
             }
 
             if (manifest.dictionaries.isEmpty()) {
@@ -286,6 +363,50 @@ internal object HoshiOmakaseSetup {
         }
     }
 
+    private fun ensureOfflineAudioDb(
+        context: Context,
+        cardData: HoshiCardData,
+        baseUrl: URL,
+        asset: SetupAsset,
+    ) {
+        try {
+            // Silent disk-space nicety: if a sibling app already shares an offline audio DB, reuse it.
+            if (HoshiSharedDataClient(context).audioUri() != null) return
+            val prefs = Injekt.get<DictionaryPreferences>()
+            if (prefs.wordAudioLocalUri().get().isNotBlank()) return
+            val existingPath = prefs.wordAudioLocalPath().get()
+            if (existingPath.isNotBlank() && File(existingPath).isFile && File(existingPath).length() > 0L) {
+                prefs.wordAudioLocalEnabled().set(true)
+                prefs.wordAudioEnabled().set(true)
+                return
+            }
+            val audioDir = File(context.filesDir, "audio").apply { mkdirs() }
+            val target = File(audioDir, "android.db")
+            if (!target.isFile || target.length() != asset.size) {
+                _statusMessage.value = "Downloading offline word audio…"
+                downloadVerified(
+                    url = URL(baseUrl, asset.file),
+                    dest = target,
+                    version = asset.installVersion,
+                    size = asset.size,
+                    expectedSha = asset.sha256,
+                    openConnection = cardData::openSetupConnection,
+                    onProgress = { pct ->
+                        _statusMessage.value = "Downloading offline word audio ($pct%)…"
+                    },
+                )
+            }
+            prefs.wordAudioLocalPath().set(target.absolutePath)
+            prefs.wordAudioLocalEnabled().set(true)
+            prefs.wordAudioEnabled().set(true)
+            Log.i(TAG, "Installed standalone offline word audio DB: ${target.absolutePath}")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Offline word audio DB download failed (online fallback remains active)", e)
+        }
+    }
+
     private fun ensureCatalogAudioServer(server: SetupAudioServer) {
         try {
             val prefs = Injekt.get<DictionaryPreferences>()
@@ -329,7 +450,11 @@ internal object HoshiOmakaseSetup {
             val isUnconfigured = !current.ankiEnabled && current.ankiDeck.isBlank()
             if (isUnconfigured) {
                 val deck = pickInitialDeck(bridge)
-                val nextModel = if (current.ankiModel.isBlank() || HoshiPreset.isHoshiModel(current.ankiModel)) {
+                val nextModel = if (
+                    current.ankiModel.isBlank() ||
+                    HoshiPreset.isHoshiModel(current.ankiModel) ||
+                    LapisPreset.isBundledModelName(current.ankiModel)
+                ) {
                     HoshiPreset.MODEL_NAME
                 } else {
                     current.ankiModel

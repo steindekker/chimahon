@@ -14,11 +14,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -61,7 +65,9 @@ import chimahon.dictionary.DictionaryType
 import chimahon.dictionary.scanDictionaryFolders
 import eu.kanade.domain.ui.UiPreferences
 import eu.kanade.presentation.components.SearchHistoryRow
+import eu.kanade.presentation.more.settings.screen.HoshiOmakaseDialog
 import eu.kanade.presentation.util.Tab
+import eu.kanade.tachiyomi.hoshi.HoshiOmakaseSetup
 import eu.kanade.tachiyomi.ui.dictionary.DictionaryPreferences
 import eu.kanade.tachiyomi.ui.dictionary.TabInfo
 import eu.kanade.tachiyomi.ui.main.MainActivity
@@ -890,6 +896,70 @@ data object DictionaryTab : Tab {
                             }
                         }
                     },
+                )
+            }
+
+            val omakaseEnabled by HoshiOmakaseSetup.enabled.collectAsState()
+            val omakaseBannerDismissed by HoshiOmakaseSetup.bannerDismissed.collectAsState()
+            val omakaseRunning by HoshiOmakaseSetup.running.collectAsState()
+            val omakaseStatus by HoshiOmakaseSetup.statusMessage.collectAsState()
+            var showOmakaseDialog by remember { mutableStateOf(false) }
+            val hasImportedDictionaries by produceState(initialValue = true, omakaseRunning) {
+                value = withContext(Dispatchers.IO) {
+                    val dir = File(context.getExternalFilesDir(null), "dictionaries")
+                    dir.exists() && scanDictionaryFolders(dir).isNotEmpty()
+                }
+            }
+            LaunchedEffect(Unit) {
+                HoshiOmakaseSetup.isEnabled()
+            }
+            if (showOmakaseDialog) {
+                HoshiOmakaseDialog(
+                    onDismiss = { showOmakaseDialog = false },
+                    onConfirm = {
+                        showOmakaseDialog = false
+                        HoshiOmakaseSetup.enableAndRun(context, scope)
+                    },
+                )
+            }
+            if (!hasImportedDictionaries && !omakaseEnabled && !omakaseBannerDismissed) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    ),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Hoshi Omakase Setup",
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        Text(
+                            text = "No dictionaries imported yet. Preview the optional one-tap setup for starter Japanese dictionaries, pitch accent data, and the Hoshi Anki note type.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(onClick = { HoshiOmakaseSetup.dismissBanner() }) {
+                                Text("Dismiss")
+                            }
+                            FilledTonalButton(onClick = { showOmakaseDialog = true }) {
+                                Text("Learn more")
+                            }
+                        }
+                    }
+                }
+            } else if (omakaseRunning && omakaseStatus != null) {
+                Text(
+                    text = omakaseStatus.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
 

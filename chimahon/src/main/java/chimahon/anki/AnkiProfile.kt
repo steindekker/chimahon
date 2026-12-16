@@ -40,9 +40,9 @@ data class AnkiProfile(
     // Anki settings
     val ankiEnabled: Boolean = false,
     val ankiDeck: String = "",
-    val ankiModel: String = HoshiPreset.MODEL_NAME,
-    val ankiFieldMap: String = HoshiPreset.defaultFieldMapJson,
-    val ankiTags: String = HoshiPreset.DEFAULT_TAGS,
+    val ankiModel: String = LapisPreset.MODEL_NAME,
+    val ankiFieldMap: String = LapisPreset.defaultFieldMapJson,
+    val ankiTags: String = "chimahon",
     val ankiDupCheck: Boolean = true,
     val ankiDupScope: String = "deck",
     val ankiDupAction: String = "prevent",
@@ -135,17 +135,17 @@ data class AnkiProfile(
             name = json.getString("name"),
             ankiEnabled = json.optBoolean("ankiEnabled", false),
             ankiDeck = json.optString("ankiDeck", ""),
-            ankiModel = json.optString("ankiModel", "").ifBlank { HoshiPreset.MODEL_NAME },
+            ankiModel = json.optString("ankiModel", "").ifBlank { LapisPreset.MODEL_NAME },
             ankiFieldMap = json.optString("ankiFieldMap", "{}").let { fieldMap ->
                 val model = json.optString("ankiModel", "")
                 when {
-                    model.isBlank() && LapisPreset.isBlankFieldMap(fieldMap) -> HoshiPreset.defaultFieldMapJson
+                    model.isBlank() && LapisPreset.isBlankFieldMap(fieldMap) -> LapisPreset.defaultFieldMapJson
                     HoshiPreset.isHoshiModel(model) && LapisPreset.isBlankFieldMap(fieldMap) -> HoshiPreset.defaultFieldMapJson
                     LapisPreset.isBundledModelName(model) && LapisPreset.isBlankFieldMap(fieldMap) -> LapisPreset.defaultFieldMapJson
                     else -> fieldMap
                 }
             },
-            ankiTags = json.optString("ankiTags", HoshiPreset.DEFAULT_TAGS),
+            ankiTags = json.optString("ankiTags", "chimahon"),
             ankiDupCheck = json.optBoolean("ankiDupCheck", true),
             ankiDupScope = json.optString("ankiDupScope", "deck"),
             ankiDupAction = json.optString("ankiDupAction", "prevent"),
@@ -200,9 +200,9 @@ data class AnkiProfile(
             defaultName: String = "Default",
             ankiEnabled: Boolean = false,
             ankiDeck: String = "",
-            ankiModel: String = HoshiPreset.MODEL_NAME,
-            ankiFieldMap: String = HoshiPreset.defaultFieldMapJson,
-            ankiTags: String = HoshiPreset.DEFAULT_TAGS,
+            ankiModel: String = LapisPreset.MODEL_NAME,
+            ankiFieldMap: String = LapisPreset.defaultFieldMapJson,
+            ankiTags: String = "chimahon",
             ankiDupCheck: Boolean = true,
             ankiDupScope: String = "deck",
             ankiDupAction: String = "prevent",
@@ -215,14 +215,14 @@ data class AnkiProfile(
             name = defaultName,
             ankiEnabled = ankiEnabled,
             ankiDeck = ankiDeck,
-            ankiModel = ankiModel.ifBlank { HoshiPreset.MODEL_NAME },
+            ankiModel = ankiModel.ifBlank { LapisPreset.MODEL_NAME },
             ankiFieldMap = when {
-                ankiModel.isBlank() && LapisPreset.isBlankFieldMap(ankiFieldMap) -> HoshiPreset.defaultFieldMapJson
+                ankiModel.isBlank() && LapisPreset.isBlankFieldMap(ankiFieldMap) -> LapisPreset.defaultFieldMapJson
                 HoshiPreset.isHoshiModel(ankiModel) && LapisPreset.isBlankFieldMap(ankiFieldMap) -> HoshiPreset.defaultFieldMapJson
                 LapisPreset.isBundledModelName(ankiModel) && LapisPreset.isBlankFieldMap(ankiFieldMap) -> LapisPreset.defaultFieldMapJson
                 else -> ankiFieldMap
             },
-            ankiTags = if (ankiModel.isBlank() || HoshiPreset.isHoshiModel(ankiModel)) {
+            ankiTags = if (HoshiPreset.isHoshiModel(ankiModel)) {
                 HoshiPreset.tagsFor(ankiTags)
             } else {
                 ankiTags

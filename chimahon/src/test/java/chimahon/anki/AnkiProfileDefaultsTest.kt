@@ -6,10 +6,24 @@ import org.junit.jupiter.api.Test
 
 class AnkiProfileDefaultsTest {
     @Test
-    fun freshDefaultProfileUsesHoshiNoteTypeAndFieldMapping() {
+    fun freshDefaultProfileUsesStockLapisNoteTypeAndFieldMapping() {
         val profile = AnkiProfile.createDefault(
             ankiDeck = "",
             ankiModel = "",
+            ankiFieldMap = "{}",
+            ankiTags = "chimahon",
+        )
+
+        assertEquals(LapisPreset.MODEL_NAME, profile.ankiModel)
+        assertEquals(LapisPreset.defaultFieldMapJson, profile.ankiFieldMap)
+        assertEquals("chimahon", profile.ankiTags)
+    }
+
+    @Test
+    fun explicitHoshiProfileUsesHoshiFieldMappingAndTags() {
+        val profile = AnkiProfile.createDefault(
+            ankiDeck = "",
+            ankiModel = HoshiPreset.MODEL_NAME,
             ankiFieldMap = "{}",
             ankiTags = "chimahon",
         )
@@ -41,7 +55,7 @@ class AnkiProfileDefaultsTest {
             ankiTags = "custom-tag",
         )
 
-        assertEquals(HoshiPreset.MODEL_NAME, profile.ankiModel)
+        assertEquals(LapisPreset.MODEL_NAME, profile.ankiModel)
         assertEquals("custom-tag", profile.ankiTags)
     }
 }
